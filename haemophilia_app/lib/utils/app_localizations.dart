@@ -724,6 +724,13 @@ const Map<String, String> _hindiTranslations = {
   'Doctor account created. Share the login credentials securely with the doctor.':
       'डॉक्टर का खाता बन गया। लॉगिन जानकारी सुरक्षित तरीके से डॉक्टर को दें।',
   'Initial password': 'शुरुआती पासवर्ड',
+  'Administrator access required.': 'व्यवस्थापक की अनुमति ज़रूरी है।',
+  'Finish saving the previous doctor account before creating another.':
+      'नया खाता बनाने से पहले पिछले डॉक्टर का खाता सहेजें।',
+  'Could not confirm the doctor account. Please check the initial password.':
+      'डॉक्टर के खाते की पुष्टि नहीं हो सकी। शुरुआती पासवर्ड जाँचें।',
+  'The login was created, but the profile save could not be confirmed. Keep this form open and retry with the same email and password.':
+      'लॉगिन बन गया है, लेकिन प्रोफ़ाइल सहेजे जाने की पुष्टि नहीं हुई। फ़ॉर्म खुला रखें और उसी ईमेल और पासवर्ड से दोबारा कोशिश करें।',
   'Registration number': 'पंजीकरण संख्या',
   'Hospital / clinic': 'अस्पताल / क्लिनिक',
   'Create doctor account': 'डॉक्टर का खाता बनाएँ',
