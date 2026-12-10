@@ -1,5 +1,6 @@
 // Device-only diagnostic entrypoint. No Firebase initialization or record writes.
-// Run: flutter run -t tool/pose_device_check.dart -d DEVICE --no-resident
+// Use --release to exercise the same Android optimizer as distributed builds.
+// Run: flutter run --release -t tool/pose_device_check.dart -d DEVICE --no-resident
 import 'dart:async';
 
 import 'package:camera/camera.dart';
@@ -32,9 +33,14 @@ class _CheckState extends State<_Check> {
   Future<void> check() async {
     const channel = MethodChannel('hemo/local_pose');
     try {
-      for (final world in [false, true]) {
+      for (final (world, temporal) in [
+        (false, false),
+        (true, false),
+        (true, true),
+      ]) {
         await channel.invokeMethod<void>('initialize', {
           'worldPose': world,
+          'temporalPose': temporal,
           'sideways': false,
         });
         for (final rotation in [0, 90, 180, 270]) {
@@ -62,10 +68,14 @@ class _CheckState extends State<_Check> {
           if (output == null || output['landmarks'] is! List) {
             throw StateError('Invalid native response');
           }
+          if (world && output['pose_mode'] != (temporal ? 'VIDEO' : 'IMAGE')) {
+            throw StateError('Unexpected native detector');
+          }
           debugPrint(
-            'POSE_DEVICE_CHECK blank world=$world rotation=$rotation PASS',
+            'POSE_DEVICE_CHECK blank world=$world temporal=$temporal rotation=$rotation PASS',
           );
         }
+        await channel.invokeMethod<void>('reset');
       }
       final cameras = await availableCameras();
       final front = cameras.firstWhere(
@@ -80,11 +90,7 @@ class _CheckState extends State<_Check> {
       );
       await camera!.initialize();
       final controller = camera!;
-      for (final exercise in [
-        kShoulderRotation,
-        kElbowFlexionExtension,
-        kAssistedShoulderFlexion,
-      ]) {
+      for (final exercise in kAllExercises.map((entry) => entry.id)) {
         final pose = LocalPoseService();
         final engine = ExerciseRulesAssessment(exercise);
         await pose.initialize(exercise);

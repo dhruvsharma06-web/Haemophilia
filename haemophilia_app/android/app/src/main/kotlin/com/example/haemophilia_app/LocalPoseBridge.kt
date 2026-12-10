@@ -66,18 +66,19 @@ class LocalPoseBridge(messenger: BinaryMessenger, private val appContext: Contex
                     allowSideways = call.argument<Boolean>("sideways") == true
                     useWorldPose = call.argument<Boolean>("worldPose") == true
                     useTemporalPose = useWorldPose && call.argument<Boolean>("temporalPose") == true
-                    if (detector == null) detector = PoseDetection.getClient(
-                        PoseDetectorOptions.Builder().setDetectorMode(PoseDetectorOptions.STREAM_MODE).build())
-                    if (useWorldPose) {
-                        try {
+                    try {
+                        if (detector == null) detector = PoseDetection.getClient(
+                            PoseDetectorOptions.Builder().setDetectorMode(PoseDetectorOptions.STREAM_MODE).build())
+                        if (useWorldPose) {
                             if (useTemporalPose) temporalLandmarker() else worldLandmarker()
-                        } catch (e: Exception) {
-                            useWorldPose = false
-                            result.error("WORLD_POSE_UNAVAILABLE", e.message, null)
-                            return@setMethodCallHandler
                         }
+                        result.success(null)
+                    } catch (failure: Throwable) {
+                        if (failure !is Exception && failure !is LinkageError) throw failure
+                        val code = if (useWorldPose) "WORLD_POSE_UNAVAILABLE" else "POSE_UNAVAILABLE"
+                        useWorldPose = false
+                        result.error(code, failure.message ?: failure.javaClass.simpleName, null)
                     }
-                    result.success(null)
                 }
                 "reset" -> {
                     generation++
@@ -109,10 +110,11 @@ class LocalPoseBridge(messenger: BinaryMessenger, private val appContext: Contex
                                 val planes = arguments["planes"] as List<*>
                                 val nv21 = packNv21(planes, w, h)
                                 processFrame(nv21, w, h, rotation, frameGeneration, result)
-                            } catch (e: Exception) {
+                            } catch (e: Throwable) {
+                                if (e !is Exception && e !is LinkageError) throw e
                                 busy.set(false)
                                 if (closed) releaseResources()
-                                main.post { if (!closed) result.error("FRAME_FORMAT", e.message, null) }
+                                main.post { if (!closed) result.error("FRAME_FORMAT", e.message ?: e.javaClass.simpleName, null) }
                             }
                         }
                     }
