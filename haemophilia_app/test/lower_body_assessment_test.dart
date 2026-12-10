@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:haemophilia_app/services/lower_body_assessment.dart';
+import 'package:haemophilia_app/services/patient_calibration.dart';
 import 'package:haemophilia_app/utils/exercise_utils.dart';
 
 /// Normalized ML Kit landmarks backed by a 1000 x 1000 synthetic image.
@@ -47,7 +48,7 @@ List<Map<String, dynamic>> _pose(String exercise, double degrees) {
     final hipToHeel = 2 * thigh * math.sin(radians / 2);
     final half = hipToHeel / 2;
     final kneeDrop = math.sqrt(thigh * thigh - half * half);
-    put(11, 250, 350);
+    put(11, 100, 500);
     put(23, 250, 500);
     put(25, 250 + half, 500 + kneeDrop);
     put(27, 250 + hipToHeel, 500);
@@ -62,6 +63,8 @@ List<Map<String, dynamic>> _pose(String exercise, double degrees) {
     put(23, 350, 500);
     put(25, 350 + dx, 500 + dy);
     put(27, 350 + 2 * dx, 500 + 2 * dy);
+  } else if (exercise == kTerminalKneeExtension) {
+    put(11, 200, 500);
   } else if (exercise == kMiniSquat || exercise == kSquat) {
     // The feet stay on the floor and the hips descend as the knees bend.
     final kneeX = 650 - 200 * math.sin(radians);
@@ -89,6 +92,7 @@ List<Map<String, dynamic>> _cycle(
   double rest,
   double peak, {
   double startTime = 0,
+  List<Map<String, dynamic>> Function(List<Map<String, dynamic>>)? adjustPose,
 }) {
   final angles = <double>[
     ...List.filled(8, rest),
@@ -99,8 +103,9 @@ List<Map<String, dynamic>> _cycle(
   ];
   final completed = <Map<String, dynamic>>[];
   for (var i = 0; i < angles.length; i++) {
+    final points = _pose(exercise, angles[i]);
     final state = assessment.update(
-      _pose(exercise, angles[i]),
+      adjustPose?.call(points) ?? points,
       1000,
       1000,
       startTime + i * .08,
@@ -109,6 +114,22 @@ List<Map<String, dynamic>> _cycle(
     if (rep is Map<String, dynamic>) completed.add(rep);
   }
   return completed;
+}
+
+List<Map<String, dynamic>> _rotatePose(List<Map<String, dynamic>> points) => [
+  for (final p in points) {...p, 'x': 1 - (p['y'] as num), 'y': p['x']},
+];
+
+List<Map<String, dynamic>> _rightNearSide(List<Map<String, dynamic>> points) {
+  for (final i in [7, 11, 23, 25, 27, 29]) {
+    final near = points[i];
+    points[i] = points[i + 1];
+    points[i + 1] = near;
+  }
+  for (final i in [11, 23, 25, 27, 29]) {
+    points[i]['visibility'] = .1;
+  }
+  return points;
 }
 
 void main() {
@@ -229,7 +250,142 @@ void main() {
       expect(assessment.repCount, 1);
       expect(assessment.correctCount, 0);
     });
+
+    test('${profile.id}: visible right side can complete the same rep', () {
+      final assessment = LowerBodyAssessment(profile.id);
+      final rep = _cycle(
+        assessment,
+        profile.id,
+        profile.rest,
+        profile.peak,
+        adjustPose: _rightNearSide,
+      ).single;
+      expect(rep['form'], 'correct', reason: '${rep['feedback_details']}');
+      expect(rep['hand'], 'Right');
+    });
   }
+
+  for (final (exercise, rest, peak) in [
+    (kHeelSlide, 178.0, 88.0),
+    (kStraightLegRaise, 178.0, 140.0),
+    (kTerminalKneeExtension, 140.0, 175.0),
+  ]) {
+    test('$exercise cannot count the same joint angles while upright', () {
+      final assessment = LowerBodyAssessment(exercise);
+      expect(
+        _cycle(assessment, exercise, rest, peak, adjustPose: _rotatePose),
+        isEmpty,
+      );
+      expect(assessment.repCount, 0);
+      expect(
+        _cycle(assessment, exercise, rest, peak, startTime: 5),
+        hasLength(1),
+      );
+    });
+  }
+
+  for (final exercise in [kMiniSquat, kSquat]) {
+    test(
+      '$exercise waits if the camera can clearly see a front-facing torso',
+      () {
+        final assessment = LowerBodyAssessment(exercise);
+        expect(
+          _cycle(
+            assessment,
+            exercise,
+            178,
+            120,
+            adjustPose: (points) {
+              points[12]['z'] = 0;
+              return points;
+            },
+          ),
+          isEmpty,
+        );
+        expect(assessment.repCount, 0);
+      },
+    );
+  }
+
+  test('heel slide keeps the prescribed target and checks heel travel', () {
+    final assessment = LowerBodyAssessment(
+      kHeelSlide,
+      calibration: const CalibrationResult(
+        exercise: kHeelSlide,
+        status: 'manual',
+        target: 110,
+        minimumRom: 30,
+        standardTarget: 90,
+      ),
+    );
+    final rep = _cycle(assessment, kHeelSlide, 178, 108).single;
+    expect(rep['required_target'], 110);
+    expect(rep['form'], 'correct', reason: '${rep['feedback_details']}');
+  });
+
+  test('heel slide with a stationary heel cannot count as correct', () {
+    final restHeel = _pose(kHeelSlide, 178)[29];
+    final assessment = LowerBodyAssessment(kHeelSlide);
+    final rep = _cycle(
+      assessment,
+      kHeelSlide,
+      178,
+      88,
+      adjustPose: (points) {
+        points[29] = restHeel;
+        return points;
+      },
+    ).single;
+    expect(rep['target_reached'], true);
+    expect(rep['form'], 'incorrect');
+    expect(rep['error_codes'], contains('SLIDE_INSUFFICIENT'));
+  });
+
+  test('heel slide can reach the target after a brief direction change', () {
+    final assessment = LowerBodyAssessment(kHeelSlide);
+    final angles = [
+      ...List.filled(8, 178.0),
+      170.0,
+      162.0,
+      153.0,
+      145.0,
+      133.0,
+      123.0,
+      130.0,
+      141.0,
+      130.0,
+      119.0,
+      107.0,
+      98.0,
+      ...List.filled(6, 88.0),
+      for (var i = 1; i <= 16; i++) 88 + 90 * i / 16,
+      ...List.filled(8, 178.0),
+    ];
+    final results = <Map<String, dynamic>>[];
+    for (var i = 0; i < angles.length; i++) {
+      final state = assessment.update(
+        _pose(kHeelSlide, angles[i]),
+        1000,
+        1000,
+        i * .08,
+      );
+      if (state['completed_rep'] case final Map<String, dynamic> rep) {
+        results.add(rep);
+      }
+    }
+    expect(results, hasLength(1));
+    expect(results.single['form'], 'correct');
+  });
+
+  test('seated knee angle jitter does not produce a repetition', () {
+    final assessment = LowerBodyAssessment(kSeatedKneeExtension);
+    expect(_cycle(assessment, kSeatedKneeExtension, 94, 104), isEmpty);
+    expect(assessment.repCount, 0);
+    expect(
+      _cycle(assessment, kSeatedKneeExtension, 85, 165, startTime: 5),
+      hasLength(1),
+    );
+  });
 
   test('mini squat below the local depth limit is incorrect', () {
     final assessment = LowerBodyAssessment(kMiniSquat);

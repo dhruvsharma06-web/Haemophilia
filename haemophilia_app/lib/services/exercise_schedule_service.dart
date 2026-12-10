@@ -3,6 +3,7 @@ import 'local_test_config.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../utils/schedule_utils.dart';
+import 'due_session_service.dart';
 import 'session_lifecycle_service.dart';
 
 /// A series becomes visible to the scheduler only after all of its occurrences
@@ -20,7 +21,12 @@ class ExerciseScheduleService {
     required List<Map<String, dynamic>> exercises,
     required List<Map<String, dynamic>> exerciseProgress,
   }) async {
-    await SessionLifecycleService().expire(patientId);
+    final occurrences = await DueSessionService().publishedOccurrences(
+      patientId,
+      doctorId,
+    );
+    final lifecycle = SessionLifecycleService();
+    await lifecycle.expire(patientId, occurrences: occurrences);
     final assignmentId = _db.collection('exerciseAssignments').doc().id;
     final ref = _db.collection('exerciseAssignments').doc(patientId);
     await _db.runTransaction((tx) async {
@@ -40,6 +46,13 @@ class ExerciseScheduleService {
           'Complete or cancel the current session before assigning another.',
         );
       }
+      final now = DateTime.now();
+      final next = await lifecycle.confirmSuccessor(tx, {
+        'patientId': patientId,
+        'doctorId': doctorId,
+        'scheduledAt': now,
+        'sessionPolicy': flexibleSessionPolicy,
+      }, occurrences);
       tx.set(ref, {
         'assignmentId': assignmentId,
         'patientId': patientId,
@@ -51,9 +64,9 @@ class ExerciseScheduleService {
         'scheduledAt': FieldValue.serverTimestamp(),
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
-        'expiresAt': Timestamp.fromDate(
-          DateTime.now().add(const Duration(hours: 1)),
-        ),
+        'sessionPolicy': flexibleSessionPolicy,
+        if (next != null) 'nextScheduleId': next.id,
+        'expiresAt': Timestamp.fromDate(now.add(sessionStartWindow)),
       });
       tx.set(
         _db
@@ -107,7 +120,7 @@ class ExerciseScheduleService {
           index++
         ) {
           final date = dates[index];
-          final expiry = date.add(const Duration(hours: 1));
+          final expiry = date.add(sessionStartWindow);
           batch.set(_db.collection('exerciseSchedules').doc(), {
             'patientId': patientId,
             'doctorId': doctorId,
@@ -118,6 +131,7 @@ class ExerciseScheduleService {
             'exerciseProgress': exerciseProgress,
             'scheduledAt': Timestamp.fromDate(date),
             'expiresAt': Timestamp.fromDate(expiry),
+            'sessionPolicy': flexibleSessionPolicy,
             'timezoneOffsetMinutes': date.timeZoneOffset.inMinutes,
             'status': 'scheduled',
             'createdAt': FieldValue.serverTimestamp(),

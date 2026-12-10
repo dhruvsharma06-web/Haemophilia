@@ -729,8 +729,7 @@ const Map<String, String> _hindiTranslations = {
       'नया खाता बनाने से पहले पिछले डॉक्टर का खाता सहेजें।',
   'Could not confirm the doctor account. Please check the initial password.':
       'डॉक्टर के खाते की पुष्टि नहीं हो सकी। शुरुआती पासवर्ड जाँचें।',
-  'The login was created, but the profile save could not be confirmed. Keep this form open and retry with the same email and password.':
-      'लॉगिन बन गया है, लेकिन प्रोफ़ाइल सहेजे जाने की पुष्टि नहीं हुई। फ़ॉर्म खुला रखें और उसी ईमेल और पासवर्ड से दोबारा कोशिश करें।',
+  'The login was created, but the profile save could not be confirmed. Keep this form open and retry with the same email and password.': 'लॉगिन बन गया है, लेकिन प्रोफ़ाइल सहेजे जाने की पुष्टि नहीं हुई। फ़ॉर्म खुला रखें और उसी ईमेल और पासवर्ड से दोबारा कोशिश करें।',
   'Registration number': 'पंजीकरण संख्या',
   'Hospital / clinic': 'अस्पताल / क्लिनिक',
   'Create doctor account': 'डॉक्टर का खाता बनाएँ',
@@ -996,8 +995,7 @@ const Map<String, String> _hindiTranslations = {
   // Admin Dashboard
   'Admin Dashboard': 'एडमिन डैशबोर्ड',
   'Total Users': 'कुल उपयोगकर्ता',
-  'Doctors are counted after approval. Total Users includes all active accounts, including admins and pending doctors.':
-      'डॉक्टरों की गिनती मंज़ूरी के बाद होती है। कुल उपयोगकर्ताओं में सभी सक्रिय खाते शामिल हैं, जिनमें व्यवस्थापक और मंज़ूरी की प्रतीक्षा कर रहे डॉक्टर भी हैं।',
+  'Doctors are counted after approval. Total Users includes all active accounts, including admins and pending doctors.': 'डॉक्टरों की गिनती मंज़ूरी के बाद होती है। कुल उपयोगकर्ताओं में सभी सक्रिय खाते शामिल हैं, जिनमें व्यवस्थापक और मंज़ूरी की प्रतीक्षा कर रहे डॉक्टर भी हैं।',
   'Doctors': 'डॉक्टर',
   'Patients': 'मरीज़',
   'Manage Users': 'उपयोगकर्ता प्रबंधित करें',
@@ -1211,6 +1209,14 @@ const Map<String, String> _hindiTranslations = {
   'Session expired': 'सत्र समाप्त हो गया',
   'Session cancelled': 'सत्र रद्द कर दिया गया',
   'Expired sessions': 'समाप्त सत्र',
+  'Missed sessions': 'छूटे हुए सत्र',
+  'Incomplete sessions': 'अधूरे सत्र',
+  'Missed': 'छूटा हुआ',
+  'Incomplete': 'अधूरा',
+  'Start by': 'इस समय तक शुरू करें',
+  'Finish by': 'इस समय तक पूरा करें',
+  'Patients can start within 24 hours or before the next scheduled session opens. They have 1 hour to finish after starting.': 'रोगी 24 घंटे के भीतर या अगला निर्धारित सत्र शुरू होने से पहले सत्र शुरू कर सकते हैं। शुरू करने के बाद सत्र पूरा करने के लिए 1 घंटा मिलता है।',
+  'The session deadline has passed. Your recorded progress remains in history.': 'सत्र की समय सीमा समाप्त हो गई है। दर्ज की गई प्रगति इतिहास में उपलब्ध है।',
   'Cancelled sessions': 'रद्द किए गए सत्र',
   'Previous sessions': 'पिछले सत्र',
   'Cancel this session?': 'यह सत्र रद्द करें?',

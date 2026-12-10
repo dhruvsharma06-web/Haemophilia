@@ -23,6 +23,7 @@ import '../../services/patient_calibration.dart';
 import '../../services/session_snapshot_service.dart';
 import '../../widgets/exercise_thresholds.dart';
 import '../../services/session_lifecycle_service.dart';
+import '../../services/due_session_service.dart';
 import '../../utils/schedule_utils.dart';
 import '../../widgets/session_deadline.dart';
 import '../../services/backend_config.dart';
@@ -118,9 +119,12 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   int _timedFrames = 0, _slowFrames = 0;
   double _worstFrameMs = 0;
   String? _repReviewFrame;
+  bool _reviewFrameRequested = false;
+  int _consecutiveFrameErrors = 0;
 
   bool _assessmentStarting = false;
   bool _assessmentReady = false;
+  bool _retryingTracking = false;
   late final AnimationController _poseAnimation;
   List<LiveLandmark> _poseFrom = [];
   List<LiveLandmark> _poseTo = [];
@@ -130,27 +134,40 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   String? _latestErrorFrame;
 
   Future<void> _retryConnection() async {
-    if (!mounted || _isExitingOrSaving || _completed || _backgroundPaused) {
+    if (!mounted ||
+        !_safetyAccepted ||
+        _retryingTracking ||
+        _isExitingOrSaving ||
+        _completed ||
+        _backgroundPaused) {
       return;
     }
-    await _stopLocalAssessment();
-    await _initializeLocalAssessment();
-    if (_assessmentReady && mounted) {
-      try {
-        if (!_sessionStarted) await _startActiveSessionInFirestore();
-        if (!mounted) return;
-        setState(() => _initializing = false);
-        await _startImageStream();
-      } catch (e) {
-        if (mounted) {
-          setState(
-            () => _connectionError = e is StateError
-                ? tr(e.message.toString())
-                : firebaseErrorMessage(e),
+    _retryingTracking = true;
+    try {
+      await _stopLocalAssessment();
+      if (!mounted || _terminalSession) return;
+      if (_controller == null) await _initializeCamera();
+      await _startTracking();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _assessmentReady = false;
+          _connectionError = firebaseErrorMessage(
+            e,
+            fallback: 'Could not start joint tracking. Please retry.',
           );
-        }
+        });
       }
+    } finally {
+      _retryingTracking = false;
     }
+  }
+
+  Future<void> _startTracking() async {
+    await _initializeLocalAssessment();
+    if (!mounted || _terminalSession || !_assessmentReady) return;
+    if (!_sessionStarted) await _startActiveSessionInFirestore();
+    if (mounted) await _startImageStream();
   }
 
   String _connectionStatus = 'Starting joint tracking...';
@@ -217,6 +234,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   DateTime? _assignmentDeadline;
   String? _assignmentKey;
   bool _terminalSession = false;
+  bool _startingSession = false;
 
   void _watchAssignment() {
     final uid = LocalTestConfig.auth.currentUser?.uid;
@@ -227,7 +245,13 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         .snapshots()
         .listen(
           (doc) {
-            if (!mounted || _completed || _terminalSession) return;
+            if (!mounted ||
+                _completed ||
+                _terminalSession ||
+                _startingSession ||
+                doc.metadata.hasPendingWrites) {
+              return;
+            }
             final data = doc.data();
             if (data == null ||
                 !assignmentAvailable(data, DateTime.now()) ||
@@ -241,19 +265,22 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               return;
             }
             _assignmentKey ??= assignmentKey(data);
-            _assignmentDeadline = sessionExpiry(data);
-            _deadlineTimer?.cancel();
-            _deadlineTimer = Timer(
-              _assignmentDeadline!.difference(DateTime.now()),
-              () {
-                unawaited(_endUnavailableSession('expired'));
-              },
-            );
+            _setDeadline(sessionExpiry(data)!);
           },
           onError: (Object error) {
             debugPrint('Assignment status listener: $error');
           },
         );
+  }
+
+  void _setDeadline(DateTime deadline) {
+    if (_assignmentDeadline != deadline && mounted) {
+      setState(() => _assignmentDeadline = deadline);
+    }
+    _deadlineTimer?.cancel();
+    _deadlineTimer = Timer(deadline.difference(DateTime.now()), () {
+      if (!_startingSession) unawaited(_endUnavailableSession('expired'));
+    });
   }
 
   Future<void> _endUnavailableSession(String reason) async {
@@ -288,7 +315,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         ),
         content: Text(
           tr(
-            reason == 'cancelled' ? 'Your doctor cancelled this session.' : 'The one-hour session window has ended. Your recorded progress remains in history.',
+            reason == 'cancelled' ? 'Your doctor cancelled this session.' : 'The session deadline has passed. Your recorded progress remains in history.',
           ),
         ),
         actions: [
@@ -366,37 +393,26 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       _currentCorrectReps = widget.initialCorrectReps;
       _currentTotalReps = widget.initialTotalReps;
       _sessionRepSequence = widget.initialRepSequence;
-      _repCount = widget.initialTotalReps;
-
-      if (widget.initialExerciseProgress != null &&
-          widget.initialExerciseProgress!.isNotEmpty) {
-        _exerciseProgress = widget.initialExerciseProgress!
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-      } else {
-        _exerciseProgress = _assignedExercises.map((e) {
-          final target = _toInt(e['targetCorrectReps']);
-          return {
-            'exercise': e['exercise'],
-            'name': _assignedExerciseDisplayName(
-              e['exercise']?.toString() ?? '',
-            ),
-            'targetCorrectReps': target,
-            'completedCorrectReps': 0,
-            'completedTotalReps': 0,
-            'status': 'pending',
-          };
-        }).toList();
-      }
-
-      if (_currentAssignedIndex < _exerciseProgress.length) {
-        if (_exerciseProgress[_currentAssignedIndex]['status'] != 'completed') {
-          _exerciseProgress[_currentAssignedIndex]['status'] = 'in_progress';
-          _exerciseProgress[_currentAssignedIndex]['completedCorrectReps'] =
-              _currentCorrectReps;
-          _exerciseProgress[_currentAssignedIndex]['completedTotalReps'] =
-              _currentTotalReps;
+      final savedProgress = widget.initialExerciseProgress;
+      _exerciseProgress = alignAssignedExerciseProgress(
+        _assignedExercises,
+        savedProgress,
+      );
+      if (savedProgress != null && savedProgress.isNotEmpty) {
+        while (_currentAssignedIndex < _exerciseProgress.length - 1 &&
+            _exerciseProgress[_currentAssignedIndex]['status'] == 'completed') {
+          _currentAssignedIndex++;
         }
+        final progress = _exerciseProgress[_currentAssignedIndex];
+        _currentCorrectReps = _toInt(progress['completedCorrectReps']);
+        _currentTotalReps = _toInt(progress['completedTotalReps']);
+      }
+      _repCount = _currentTotalReps;
+      final current = _exerciseProgress[_currentAssignedIndex];
+      if (current['status'] != 'completed') {
+        current['status'] = 'in_progress';
+        current['completedCorrectReps'] = _currentCorrectReps;
+        current['completedTotalReps'] = _currentTotalReps;
       }
     }
 
@@ -456,17 +472,10 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         return;
       }
       _safetyAccepted = true;
+      await _poseService.keepScreenOn(true);
+      if (!mounted || _terminalSession) return;
       await _initializeCamera();
-      await _initializeLocalAssessment();
-      await _startActiveSessionInFirestore();
-
-      if (mounted) {
-        setState(() {
-          _initializing = false;
-        });
-      }
-
-      await _startImageStream();
+      await _startTracking();
     } catch (e) {
       debugPrint('Live assessment initialization error: $e');
 
@@ -474,6 +483,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
       setState(() {
         _initializing = false;
+        _assessmentReady = false;
         _connectionError = e is StateError
             ? tr(e.message.toString())
             : firebaseErrorMessage(
@@ -481,6 +491,8 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                 fallback: 'Could not start joint tracking. Please retry.',
               );
       });
+    } finally {
+      if (mounted && _initializing) setState(() => _initializing = false);
     }
   }
 
@@ -492,95 +504,126 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     final user = LocalTestConfig.auth.currentUser;
     if (user == null) throw StateError('Please sign in.');
     final patientId = user.uid;
-    final assignment = await LocalTestConfig.database
-        .collection('exerciseAssignments')
-        .doc(patientId)
-        .get();
-    final assignedData = assignment.data();
-    if (_terminalSession ||
-        assignedData == null ||
-        !assignmentAvailable(assignedData, DateTime.now()) ||
-        (_assignmentKey != null &&
-            _assignmentKey != assignmentKey(assignedData))) {
-      throw StateError('This session is no longer available.');
-    }
-    _assignmentDeadline = sessionExpiry(assignedData);
-    _assignmentKey = assignmentKey(assignedData);
-    _resolvedPatientName = user.displayName ?? '';
-
-    final userDoc = await LocalTestConfig.database
-        .collection('users')
-        .doc(patientId)
-        .get();
-    final userData = userDoc.data();
-    _resolvedDoctorId = userData?['doctorId']?.toString().trim() ?? '';
-    if (_resolvedDoctorId.isEmpty || userData?['accountActive'] == false) {
-      throw StateError('An active doctor assignment is required.');
-    }
-    _resolvedPatientName =
-        userData?['name']?.toString() ?? _resolvedPatientName;
-
+    final db = LocalTestConfig.database;
+    final assignmentRef = db.collection('exerciseAssignments').doc(patientId);
+    final docRef = db.collection('assessmentSessions').doc(_sessionId);
+    _startingSession = true;
+    _deadlineTimer?.cancel();
     try {
-      final docRef = LocalTestConfig.database
-          .collection('assessmentSessions')
-          .doc(_sessionId);
-      final existingDoc = await docRef.get();
-      final bool alreadyExists =
-          existingDoc.exists && existingDoc.data()?['startedAt'] != null;
+      final initial = (await assignmentRef.get()).data();
+      final next = initial == null
+          ? null
+          : await DueSessionService().nextOccurrence(patientId, initial);
+      final result = await db.runTransaction((tx) async {
+        final assignedData = (await tx.get(assignmentRef)).data();
+        final now = DateTime.now();
+        if (_terminalSession ||
+            assignedData == null ||
+            (_assignmentKey != null &&
+                _assignmentKey != assignmentKey(assignedData)) ||
+            (initial != null &&
+                assignmentKey(initial) != assignmentKey(assignedData)) ||
+            (assignedData['sessionId'] != null &&
+                assignedData['sessionId'] != '' &&
+                assignedData['sessionId'] != _sessionId)) {
+          throw StateError('This session is no longer available.');
+        }
+        final confirmed = next == null
+            ? null
+            : await SessionLifecycleService().confirmSuccessor(
+                tx,
+                assignedData,
+                [next],
+              );
+        if (!assignmentAvailable(
+          assignedData,
+          now,
+          nextStart: confirmed?.start,
+        )) {
+          throw StateError('This session is no longer available.');
+        }
+        final userDoc = await tx.get(db.collection('users').doc(patientId));
+        final userData = userDoc.data();
+        final doctorId = userData?['doctorId']?.toString().trim() ?? '';
+        if (doctorId.isEmpty ||
+            userData?['accountActive'] == false ||
+            assignedData['doctorId'] != doctorId) {
+          throw StateError('An active doctor assignment is required.');
+        }
+        final name = userData?['name']?.toString() ?? user.displayName ?? '';
+        final existingDoc = await tx.get(docRef);
+        final alreadyExists = existingDoc.data()?['startedAt'] != null;
+        final flexible = assignedData['sessionPolicy'] == flexibleSessionPolicy;
+        final firstStart = flexible && assignedData['startedAt'] == null;
+        final key = assignmentKey(assignedData);
+        final deadline = firstStart
+            ? now.add(sessionAvailability)
+            : sessionExpiry(assignedData)!;
 
-      final sessionData = <String, dynamic>{
-        'sessionId': _sessionId,
-        'patientId': patientId,
-        'patientName': _resolvedPatientName.isNotEmpty
-            ? _resolvedPatientName
-            : 'Patient',
-        'doctorId': _resolvedDoctorId,
-        'exercise': _currentExerciseDisplayName(),
-        'sessionName': widget.sessionName ?? _currentExerciseDisplayName(),
-        'status': 'active',
-        'practice': !_assignedMode,
-        'safetyConfirmedAt': FieldValue.serverTimestamp(),
-        'recordingConsentVersion': '2026-10-02-v1',
-        'scheduledAt': assignedData['scheduledAt'] ?? assignedData['createdAt'],
-        'expiresAt': Timestamp.fromDate(_assignmentDeadline!),
-        'assignmentId': _assignmentKey,
-        'currentRepCount': math.max(_repCount, _currentTotalReps),
-        'currentScore': _score,
-        'currentForm': _form,
-        'lastUpdatedAt': FieldValue.serverTimestamp(),
-      };
-
-      if (!alreadyExists) {
-        sessionData['startedAt'] = FieldValue.serverTimestamp();
-      } else {
-        sessionData['resumedAt'] = FieldValue.serverTimestamp();
-      }
-
-      final batch = LocalTestConfig.database.batch();
-      batch.set(docRef, sessionData, SetOptions(merge: true));
-      if (_assignedMode) {
-        batch.set(
-          LocalTestConfig.database
-              .collection('exerciseAssignments')
-              .doc(patientId),
-          {
-            'status': 'in_progress',
-            'sessionId': _sessionId,
-            'lastUpdatedAt': FieldValue.serverTimestamp(),
-            'updatedAt': FieldValue.serverTimestamp(),
-          },
-          SetOptions(merge: true),
-        );
-      }
-      await batch.commit();
+        tx.set(docRef, {
+          'sessionId': _sessionId,
+          'patientId': patientId,
+          'patientName': name.isNotEmpty ? name : 'Patient',
+          'doctorId': doctorId,
+          'exercise': _currentExerciseDisplayName(),
+          'sessionName': widget.sessionName ?? _currentExerciseDisplayName(),
+          'status': 'active',
+          'practice': !_assignedMode,
+          'safetyConfirmedAt': FieldValue.serverTimestamp(),
+          'recordingConsentVersion': '2026-10-02-v1',
+          'scheduledAt':
+              assignedData['scheduledAt'] ?? assignedData['createdAt'],
+          'expiresAt': Timestamp.fromDate(deadline),
+          'assignmentId': key,
+          'currentRepCount': math.max(_repCount, _currentTotalReps),
+          'currentScore': _score,
+          'currentForm': _form,
+          'lastUpdatedAt': FieldValue.serverTimestamp(),
+          if (alreadyExists)
+            'resumedAt': FieldValue.serverTimestamp()
+          else
+            'startedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        tx.update(assignmentRef, {
+          'status': 'in_progress',
+          'sessionId': _sessionId,
+          if (firstStart) 'startedAt': FieldValue.serverTimestamp(),
+          'lastUpdatedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        return (key: key, doctorId: doctorId, name: name, deadline: deadline);
+      });
+      _assignmentKey = result.key;
+      _resolvedDoctorId = result.doctorId;
+      _resolvedPatientName = result.name;
       _sessionStarted = true;
-
-      debugPrint(
-        'Active session initialized in Firestore: $_sessionId (resumed: $alreadyExists, doctorId: $_resolvedDoctorId)',
+      _setDeadline(result.deadline);
+      // Read the committed server timestamp, including the first start.
+      unawaited(
+        assignmentRef
+            .get()
+            .then((doc) {
+              final data = doc.data();
+              if (mounted &&
+                  !_completed &&
+                  data != null &&
+                  assignmentKey(data) == result.key &&
+                  sessionExpiry(data) != null) {
+                _setDeadline(sessionExpiry(data)!);
+              }
+            })
+            .catchError((Object error) {
+              debugPrint('Refreshing committed session deadline: $error');
+            }),
       );
     } catch (e) {
+      if (_assignmentDeadline != null && !_completed) {
+        _setDeadline(_assignmentDeadline!);
+      }
       debugPrint('Error initializing active session in Firestore: $e');
       rethrow;
+    } finally {
+      _startingSession = false;
     }
   }
 
@@ -695,7 +738,12 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       imageFormatGroup: ImageFormatGroup.yuv420,
     );
 
-    await controller.initialize();
+    try {
+      await controller.initialize();
+    } catch (_) {
+      await controller.dispose();
+      rethrow;
+    }
 
     if (!mounted) {
       await controller.dispose();
@@ -751,8 +799,14 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   }
 
   Future<void> _initializeLocalAssessment() async {
-    if (_assessmentStarting || _assessmentReady) return;
+    if (!mounted ||
+        _terminalSession ||
+        _assessmentStarting ||
+        _assessmentReady) {
+      return;
+    }
     _assessmentStarting = true;
+    final generation = _poseGeneration;
     if (mounted) {
       setState(() {
         _connectionStatus = 'Starting joint tracking...';
@@ -760,14 +814,16 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       });
     }
     try {
-      await _poseService.initialize(_currentAssignedExercise());
-      await _ensureCalibration(_currentAssignedExercise());
-      if (!mounted || _terminalSession) return;
+      final exercise = _currentAssignedExercise();
+      await _poseService.initialize(exercise);
+      await _ensureCalibration(exercise);
+      if (!mounted || _terminalSession || generation != _poseGeneration) return;
       _rules = _createLocalRules(
-        _currentAssignedExercise(),
+        exercise,
         hand: _currentCorrectReps.isOdd ? 'Right' : 'Left',
       );
       _poseGeneration++;
+      _consecutiveFrameErrors = 0;
       _assessmentReady = true;
       setState(() => _connectionStatus = 'On-device tracking');
     } catch (error) {
@@ -790,6 +846,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _clearWireframe();
     _rules?.resetTracking();
     _repReviewFrame = null;
+    _reviewFrameRequested = false;
     await _poseService.reset();
   }
 
@@ -1040,38 +1097,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       return;
     }
 
-    try {
-      _poseGeneration++;
-      _clearWireframe();
-      await _poseService.reset();
-      // Lying exercises need native sideways pose search. Reset alone keeps
-      // the old exercise's sideways setting, so configure each new exercise.
-      await _poseService.initialize(nextExercise);
-      _storeSnapshots();
-      await _ensureCalibration(nextExercise);
-      _rules = _createLocalRules(nextExercise);
-      _repReviewFrame = null;
-    } catch (e) {
-      debugPrint('Could not switch exercise: $e');
-
-      _switchingExercise = false;
-
-      if (mounted) {
-        setState(() {
-          _feedback = 'Could not start the next exercise. Please try again.';
-        });
-      }
-
-      return;
-    }
-
-    if (!mounted) {
-      _switchingExercise = false;
-      return;
-    }
-
+    _storeSnapshots();
     setState(() {
+      _assessmentReady = false;
       _currentAssignedIndex = nextIndex;
+      _exerciseProgress[nextIndex]['status'] = 'in_progress';
 
       _currentCorrectReps = 0;
       _currentTotalReps = 0;
@@ -1083,7 +1113,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
       _form = 'Waiting';
 
-      _feedback = 'Starting ${_assignedExerciseDisplayName(nextExercise)}...';
+      _feedback = 'Position yourself in front of the camera.';
 
       _score = 0;
       _scoreAvailable = false;
@@ -1092,8 +1122,23 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       _speed = 'Waiting';
       _errorType = '';
     });
-
-    _switchingExercise = false;
+    // Save the next index before starting its detector so that retry and resume
+    // use the new exercise even if initialization fails.
+    _syncActiveSessionProgress(force: true);
+    try {
+      await _stopLocalAssessment();
+      if (!_backgroundPaused) await _initializeLocalAssessment();
+    } catch (e) {
+      if (mounted && !_terminalSession) {
+        setState(() {
+          _connectionError = tr(
+            'Could not start joint tracking. Please retry.',
+          );
+        });
+      }
+    } finally {
+      _switchingExercise = false;
+    }
   }
 
   Future<void> _completeAssignedSession() async {
@@ -1474,6 +1519,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
             .toList(),
         angleSource: pose['angle_source'] as String?,
       );
+      _consecutiveFrameErrors = 0;
       if (kDebugMode &&
           const bool.fromEnvironment('POSE_DIAGNOSTICS') &&
           _processedPoses < 1800 &&
@@ -1539,6 +1585,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       }
       if (state['state'] == 'READY') {
         _repReviewFrame = null;
+        _reviewFrameRequested = false;
         _latestErrorFrame = null;
       }
       if (_assignedMode) {
@@ -1551,9 +1598,10 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         );
       }
       final rep = state['completed_rep'];
-      if (_repReviewFrame == null &&
+      if (!_reviewFrameRequested &&
           (state['form'] == 'incorrect' ||
               (rep is Map && rep['form'] == 'incorrect'))) {
+        _reviewFrameRequested = true;
         final bytes = await _poseService.reviewImage();
         if (bytes != null && generation == _poseGeneration) {
           _repReviewFrame = 'data:image/jpeg;base64,${base64Encode(bytes)}';
@@ -1575,8 +1623,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       if (!mounted || generation != _poseGeneration) return;
       debugPrint('On-device pose processing failed: $error');
       _rules?.resetTracking();
-      _assessmentReady = false;
       _clearWireframe();
+      _repReviewFrame = null;
+      _reviewFrameRequested = false;
+      if (++_consecutiveFrameErrors < 3) return;
+      _assessmentReady = false;
       setState(
         () => _connectionError = tr(
           'Could not process camera frames. Please retry.',
@@ -1670,8 +1721,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     }
     try {
       if (!_assessmentReady) await _initializeLocalAssessment();
-      await _startActiveSessionInFirestore();
       _backgroundPaused = false;
+      if (!_assessmentReady || !mounted || _terminalSession) return;
+      await _startActiveSessionInFirestore();
       await _startImageStream();
     } catch (e) {
       if (mounted) setState(() => _connectionError = e.toString());
@@ -3617,6 +3669,8 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
+            if (_safetyAccepted)
+              TextButton(onPressed: _retryConnection, child: Text(tr('Retry'))),
             FilledButton(
               onPressed: () {
                 Navigator.pop(context);
@@ -3650,6 +3704,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _formNotifier.dispose();
 
     _poseGeneration++;
+    if (_safetyAccepted) unawaited(_poseService.keepScreenOn(false));
     _poseService.dispose();
 
     try {

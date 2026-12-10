@@ -1,7 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:haemophilia_app/services/local_pose_service.dart';
 import 'package:haemophilia_app/utils/schedule_utils.dart';
+import 'package:haemophilia_app/utils/exercise_utils.dart';
 import 'package:haemophilia_app/utils/app_localizations.dart';
 import 'package:haemophilia_app/widgets/consent_form.dart';
 import 'package:haemophilia_app/widgets/session_safety_dialog.dart';
@@ -10,8 +13,48 @@ import 'package:haemophilia_app/screens/patient/session_reports_screen.dart';
 import 'package:haemophilia_app/screens/auth/health_screening_screen.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => AppLocaleService.currentLocale.value = 'en');
   tearDown(() => AppLocaleService.currentLocale.value = 'en');
+  test('a review image failure returns no photo for the same rep', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('hemo/local_pose');
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'reviewImage');
+      throw PlatformException(code: 'PHOTO_FAILED');
+    });
+    expect(await LocalPoseService().reviewImage(), isNull);
+  });
+  test('assigned counts follow the exercise across reordered legacy rows', () {
+    final progress = alignAssignedExerciseProgress(
+      [
+        {'exercise': kShoulderRotation, 'targetCorrectReps': 2},
+        {'exercise': kAssistedElbowFlexionV5, 'targetCorrectReps': 4},
+        {'exercise': kSeatedKneeExtension, 'targetCorrectReps': 3},
+      ],
+      [
+        {
+          'exercise': 'Assisted Elbow Flexion',
+          'targetCorrectReps': 8,
+          'completedCorrectReps': 1,
+          'completedTotalReps': 2,
+        },
+        {
+          'exercise': 'Shoulder Rotation',
+          'status': 'completed',
+          'completedCorrectReps': 2,
+        },
+      ],
+    );
+    expect(progress[0]['status'], 'completed');
+    expect(progress[0]['completedCorrectReps'], 2);
+    expect(progress[1]['completedTotalReps'], 2);
+    expect(progress[1]['targetCorrectReps'], 4);
+    expect(progress[2]['status'], 'pending');
+  });
+
   testWidgets('screening requires explicit demographic and symptom answers', (
     tester,
   ) async {

@@ -277,6 +277,82 @@ test('patient cannot expire a fresh session or extend its deadline',async()=>{
  await assertFails(updateDoc(ref,{sessionId:'patient_different'}));
 });
 
+test('flexible schedule allows a late start and keeps its first deadline on resume',async()=>{
+ const oldStart=Timestamp.fromMillis(Date.now()-4*3600000);
+ const nextStart=Timestamp.fromMillis(Date.now()+15*60000);
+ const current={patientId:'patient',doctorId:'doctor',sessionName:'Morning',exercises:[{exercise:'heel_slide',targetCorrectReps:3}],
+  exerciseProgress:[],scheduledAt:oldStart,expiresAt:Timestamp.fromMillis(oldStart.toMillis()+86400000),sessionPolicy:2,status:'scheduled'};
+ await env.withSecurityRulesDisabled(async(c)=>{
+  const store=c.firestore();
+  await updateDoc(doc(store,'exerciseAssignments','patient'),{status:'completed'});
+  await setDoc(doc(store,'exerciseSchedules','morning'),current);
+  await setDoc(doc(store,'exerciseSchedules','afternoon'),{...current,scheduledAt:nextStart,
+   expiresAt:Timestamp.fromMillis(nextStart.toMillis()+86400000)});
+ });
+ const store=db('patient'), assignment=doc(store,'exerciseAssignments','patient');
+ const schedule=doc(store,'exerciseSchedules','morning');
+ const recording=doc(store,'assessmentSessions','patient_flex');
+ const activate=writeBatch(store);
+ activate.set(assignment,{...current,status:'assigned',sourceScheduleId:'morning',scheduleId:'morning',
+  nextScheduleId:'afternoon',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ activate.update(schedule,{status:'activated',updatedAt:serverTimestamp()});
+ await assertSucceeds(activate.commit());
+ await assertFails(updateDoc(assignment,{status:'in_progress',sessionId:'patient_flex',startedAt:serverTimestamp()}));
+ const firstStart=writeBatch(store);
+ firstStart.set(recording,{sessionId:'patient_flex',patientId:'patient',doctorId:'doctor',status:'active',practice:false,
+  recordingConsentVersion:version,safetyConfirmedAt:serverTimestamp(),startedAt:serverTimestamp()});
+ firstStart.update(assignment,{status:'in_progress',sessionId:'patient_flex',startedAt:serverTimestamp()});
+ await assertSucceeds(firstStart.commit());
+ const started=(await getDoc(assignment)).data().startedAt;
+ await assertFails(updateDoc(assignment,{startedAt:serverTimestamp()}));
+ await assertSucceeds(updateDoc(assignment,{status:'paused',totalCompletedReps:2}));
+ await env.withSecurityRulesDisabled(c=>updateDoc(doc(c.firestore(),'exerciseSchedules','afternoon'),{scheduledAt:recent}));
+ const resume=writeBatch(store);
+ resume.update(assignment,{status:'in_progress'});
+ resume.update(recording,{status:'active',totalReps:2});
+ await assertSucceeds(resume.commit());
+ assert.deepEqual((await getDoc(assignment)).data().startedAt,started);
+
+ await env.withSecurityRulesDisabled(c=>updateDoc(doc(c.firestore(),'exerciseAssignments','patient'),{startedAt:past}));
+ await assertFails(updateDoc(assignment,{status:'in_progress',totalCompletedReps:3}));
+ const archive=doc(store,'exerciseAssignments','patient','archive','morning');
+ const expired=writeBatch(store);
+ const record=(await getDoc(assignment)).data();
+ const terminal={status:'expired',expiredAt:serverTimestamp(),updatedAt:serverTimestamp()};
+ expired.set(archive,{...record,...terminal,archiveId:'morning',archivedAt:serverTimestamp()});
+ expired.update(assignment,terminal);
+ expired.update(recording,{...terminal,lastUpdatedAt:serverTimestamp()});
+ expired.update(schedule,{status:'expired',updatedAt:serverTimestamp()});
+ await assertSucceeds(expired.commit());
+ assert.equal((await getDoc(archive)).data().totalCompletedReps,2);
+});
+
+test('flexible untouched session is superseded only by a real published follow-up',async()=>{
+ const oldStart=Timestamp.fromMillis(Date.now()-4*3600000);
+ const current={patientId:'patient',doctorId:'doctor',scheduledAt:oldStart,expiresAt:future,sessionPolicy:2,status:'scheduled'};
+ await env.withSecurityRulesDisabled(async(c)=>{
+  const store=c.firestore();
+  await setDoc(doc(store,'exerciseSchedules','morning'),current);
+  await setDoc(doc(store,'exerciseSchedules','afternoon'),{...current,scheduledAt:recent,managedSeries:true,seriesId:'next_series'});
+  await setDoc(doc(store,'exerciseScheduleSeries','next_series'),{patientId:'patient',doctorId:'doctor',status:'preparing'});
+  await setDoc(doc(store,'exerciseSchedules','unrelated'),{...current,patientId:'otherPatient',scheduledAt:recent});
+  await setDoc(doc(store,'exerciseAssignments','patient'),{...current,status:'assigned',assignmentId:'morning'});
+ });
+ const store=db('patient'), schedule=doc(store,'exerciseSchedules','morning');
+ const assignment=doc(store,'exerciseAssignments','patient');
+ const missed=(id)=>({status:'missed',updatedAt:serverTimestamp(),supersededByScheduleId:id});
+ await assertFails(updateDoc(schedule,missed('afternoon')));
+ await assertFails(updateDoc(schedule,missed('unrelated')));
+ await env.withSecurityRulesDisabled(c=>updateDoc(doc(c.firestore(),'exerciseScheduleSeries','next_series'),{status:'ready'}));
+ await assertSucceeds(updateDoc(schedule,missed('afternoon')));
+ const record=(await getDoc(assignment)).data();
+ const batch=writeBatch(store);
+ const terminal={...missed('afternoon'),status:'expired',expiredAt:serverTimestamp()};
+ batch.set(doc(store,'exerciseAssignments','patient','archive','morning'),{...record,...terminal,archiveId:'morning',archivedAt:serverTimestamp()});
+ batch.update(assignment,terminal);
+ await assertSucceeds(batch.commit());
+});
+
 test('assigned doctor cancels paused work and recording; queued patient progress cannot resurrect it',async()=>{
  await env.withSecurityRulesDisabled(c=>updateDoc(doc(c.firestore(),'exerciseAssignments','patient'),{status:'paused'}));
  const store=db('doctor'), ref=doc(store,'exerciseAssignments','patient'), data=(await getDoc(ref)).data();

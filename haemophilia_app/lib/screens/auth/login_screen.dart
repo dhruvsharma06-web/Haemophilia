@@ -82,8 +82,8 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (e) {
       if (mounted) {
         _showError(
-          e.toString().contains('plugin') || e.toString().contains('channel')
-              ? tr('Google Sign-In is not available on this device.')
+          e is StateError
+              ? tr(e.message.toString())
               : e.toString().replaceFirst('Exception: ', ''),
         );
       }
@@ -171,9 +171,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             setDialogState(() => sending = false);
                             if (mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(authErrorMessage(e)),
-                                ),
+                                SnackBar(content: Text(authErrorMessage(e))),
                               );
                             }
                           }

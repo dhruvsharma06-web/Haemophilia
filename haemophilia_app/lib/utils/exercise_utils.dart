@@ -252,6 +252,29 @@ String normalizeExerciseId(String? exercise) {
   return normalized;
 }
 
+/// Match resumed counts by exercise ID, including aliases from older plans.
+List<Map<String, dynamic>> alignAssignedExerciseProgress(
+  List<Map<String, dynamic>> exercises,
+  List<Map<String, dynamic>>? saved,
+) {
+  final savedById = {
+    for (final row in saved ?? const <Map<String, dynamic>>[])
+      normalizeExerciseId(row['exercise']?.toString()): row,
+  };
+  return [
+    for (final exercise in exercises)
+      {
+        'completedCorrectReps': 0,
+        'completedTotalReps': 0,
+        'status': 'pending',
+        ...?savedById[normalizeExerciseId(exercise['exercise']?.toString())],
+        'exercise': exercise['exercise'],
+        'name': getExerciseDisplayName(exercise['exercise']?.toString()),
+        'targetCorrectReps': exercise['targetCorrectReps'],
+      },
+  ];
+}
+
 /// Returns true if an exercise is an unlisted fallback without a demonstration.
 bool isWorkInProgressExercise(String? exerciseName) {
   if (exerciseName == null || exerciseName.trim().isEmpty) return false;

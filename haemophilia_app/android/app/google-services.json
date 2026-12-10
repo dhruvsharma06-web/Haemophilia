@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "540980899385-40asd03a1pdr9ling361j5d5es7n1r2f.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.haemophilia_app",
+            "certificate_hash": "84b9022448ac19ea361726ad5e7f8c957216a6df"
+          }
+        },
+        {
           "client_id": "540980899385-fplqmrsr232ee84ik2jla36acsvk4nj0.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {

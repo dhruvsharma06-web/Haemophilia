@@ -33,6 +33,8 @@ class _CheckState extends State<_Check> {
 
   Future<void> check() async {
     const channel = MethodChannel('hemo/local_pose');
+    final pose = LocalPoseService();
+    await pose.keepScreenOn(true);
     try {
       for (final (world, temporal) in [
         (false, false),
@@ -92,7 +94,6 @@ class _CheckState extends State<_Check> {
       await camera!.initialize();
       final controller = camera!;
       for (final exercise in kAllExercises.map((entry) => entry.id)) {
-        final pose = LocalPoseService();
         final engine = ExerciseRule.forExercise(exercise).isUpperBody
             ? ExerciseRulesAssessment(exercise)
             : LowerBodyAssessment(exercise);
@@ -103,7 +104,7 @@ class _CheckState extends State<_Check> {
                 'Checking $exercise. Keep shoulders, elbows, wrists and hips visible.',
           );
         }
-        final clock = Stopwatch()..start();
+        final clock = Stopwatch();
         final done = Completer<void>();
         var frames = 0, detected = 0, valid = 0;
         bool busy = false;
@@ -117,6 +118,7 @@ class _CheckState extends State<_Check> {
               controller.value.deviceOrientation,
             );
             if (result == null) return;
+            if (!clock.isRunning) clock.start();
             frames++;
             final landmarks = (result['landmarks'] as List)
                 .map((p) => Map<String, dynamic>.from(p as Map))
@@ -168,6 +170,8 @@ class _CheckState extends State<_Check> {
     } catch (error, stack) {
       debugPrint('POSE_DEVICE_CHECK FAIL $error\n$stack');
       if (mounted) setState(() => status = 'Check failed: $error');
+    } finally {
+      await pose.keepScreenOn(false);
     }
   }
 

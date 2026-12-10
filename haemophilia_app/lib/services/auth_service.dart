@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
@@ -291,12 +292,30 @@ class AuthService {
     googleValidation.value = true;
     try {
       return await _signInWithGoogle();
+    } on PlatformException catch (e) {
+      await _clearGoogleSignIn();
+      if (e.code == 'network_error') {
+        throw FirebaseAuthException(code: 'network-request-failed');
+      }
+      throw StateError('Google Sign-In is not available on this device.');
     } catch (_) {
-      await _auth.signOut();
-      await _googleSignIn.signOut();
+      await _clearGoogleSignIn();
       rethrow;
     } finally {
       googleValidation.value = false;
+    }
+  }
+
+  Future<void> _clearGoogleSignIn() async {
+    try {
+      await _auth.signOut();
+    } catch (e) {
+      debugPrint('Could not clear Firebase sign-in.');
+    }
+    try {
+      await _googleSignIn.signOut();
+    } catch (e) {
+      debugPrint('Could not clear Google sign-in.');
     }
   }
 

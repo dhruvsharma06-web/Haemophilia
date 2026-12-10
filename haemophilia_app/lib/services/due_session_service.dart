@@ -9,26 +9,89 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 class DueSessionService {
   final _db = LocalTestConfig.database;
 
-  Future<void> activate(String patientId) async {
-    await SessionLifecycleService().expire(patientId);
-    final snapshot = await _db
+  Future<
+    ({
+      List<QueryDocumentSnapshot<Map<String, dynamic>>> schedules,
+      List<SessionOccurrence> occurrences,
+    })
+  >
+  _loadTimeline(String patientId, String doctorId) async {
+    final schedules = await _db
         .collection('exerciseSchedules')
         .where('patientId', isEqualTo: patientId)
+        .where('doctorId', isEqualTo: doctorId)
         .get();
-    final now = DateTime.now();
-    final due =
-        snapshot.docs.where((doc) {
-          final d = doc.data();
-          return d['status'] == 'scheduled' &&
-              d['scheduledAt'] is Timestamp &&
-              d['expiresAt'] is Timestamp &&
-              !now.isBefore((d['scheduledAt'] as Timestamp).toDate()) &&
-              now.isBefore(sessionExpiry(d)!);
-        }).toList()..sort(
-          (a, b) => (a.data()['scheduledAt'] as Timestamp).compareTo(
-            b.data()['scheduledAt'] as Timestamp,
+    final series = await _db
+        .collection('exerciseScheduleSeries')
+        .where('patientId', isEqualTo: patientId)
+        .where('doctorId', isEqualTo: doctorId)
+        .get();
+    final ready = series.docs
+        .where((doc) => doc.data()['status'] == 'ready')
+        .map((doc) => doc.id)
+        .toSet();
+    final published =
+        schedules.docs
+            .where(
+              (doc) =>
+                  doc.data()['scheduledAt'] is Timestamp &&
+                  isPublishedSchedule(doc.data(), ready),
+            )
+            .toList()
+          ..sort(
+            (a, b) => (a.data()['scheduledAt'] as Timestamp).compareTo(
+              b.data()['scheduledAt'] as Timestamp,
+            ),
+          );
+    return (
+      schedules: published,
+      occurrences: [
+        for (final doc in published)
+          SessionOccurrence(
+            doc.id,
+            (doc.data()['scheduledAt'] as Timestamp).toDate(),
           ),
-        );
+      ],
+    );
+  }
+
+  Future<SessionOccurrence?> nextOccurrence(
+    String patientId,
+    Map<String, dynamic> assignment,
+  ) async {
+    final doctorId = assignment['doctorId']?.toString() ?? '';
+    if (assignment['sessionPolicy'] != flexibleSessionPolicy ||
+        assignment['startedAt'] != null ||
+        doctorId.isEmpty) {
+      return null;
+    }
+    final timeline = await _loadTimeline(patientId, doctorId);
+    return nextSessionOccurrence(assignment, timeline.occurrences);
+  }
+
+  Future<List<SessionOccurrence>> publishedOccurrences(
+    String patientId,
+    String doctorId,
+  ) async => (await _loadTimeline(patientId, doctorId)).occurrences;
+
+  Future<List<SessionOccurrence>> activate(String patientId) async {
+    final patient = await _db.collection('users').doc(patientId).get();
+    final doctorId = patient.data()?['doctorId']?.toString() ?? '';
+    final timeline = doctorId.isEmpty
+        ? (
+            schedules: <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+            occurrences: <SessionOccurrence>[],
+          )
+        : await _loadTimeline(patientId, doctorId);
+    final lifecycle = SessionLifecycleService();
+    await lifecycle.expire(patientId, occurrences: timeline.occurrences);
+    final now = DateTime.now();
+    final due = timeline.schedules.where((doc) {
+      final d = doc.data();
+      return d['status'] == 'scheduled' &&
+          d['expiresAt'] is Timestamp &&
+          !now.isBefore((d['scheduledAt'] as Timestamp).toDate());
+    });
     for (final candidate in due) {
       final activated = await _db.runTransaction((tx) async {
         final schedule = await tx.get(candidate.reference);
@@ -37,7 +100,6 @@ class DueSessionService {
         if (d == null ||
             d['status'] != 'scheduled' ||
             sessionExpiry(d) == null ||
-            !currentTime.isBefore(sessionExpiry(d)!) ||
             (d['scheduledAt'] as Timestamp).toDate().isAfter(currentTime)) {
           return false;
         }
@@ -62,6 +124,22 @@ class DueSessionService {
           );
           if (series.data()?['status'] != 'ready') return false;
         }
+        final next = await lifecycle.confirmSuccessor(
+          tx,
+          d,
+          timeline.occurrences,
+        );
+        if (!currentTime.isBefore(sessionExpiry(d, nextStart: next?.start)!)) {
+          if (d['sessionPolicy'] == flexibleSessionPolicy) {
+            tx.update(candidate.reference, {
+              'status': 'missed',
+              'updatedAt': FieldValue.serverTimestamp(),
+              if (next != null && !next.start.isAfter(currentTime))
+                'supersededByScheduleId': next.id,
+            });
+          }
+          return false;
+        }
         final ref = _db.collection('exerciseAssignments').doc(patientId);
         final current = await tx.get(ref);
         final old = current.data();
@@ -78,6 +156,9 @@ class DueSessionService {
           'exerciseProgress': d['exerciseProgress'],
           'scheduledAt': d['scheduledAt'],
           'expiresAt': d['expiresAt'],
+          if (d['sessionPolicy'] == flexibleSessionPolicy)
+            'sessionPolicy': flexibleSessionPolicy,
+          if (next != null) 'nextScheduleId': next.id,
           'status': 'assigned',
           'createdAt': FieldValue.serverTimestamp(),
           'updatedAt': FieldValue.serverTimestamp(),
@@ -110,5 +191,6 @@ class DueSessionService {
       });
       if (activated) break;
     }
+    return timeline.occurrences;
   }
 }

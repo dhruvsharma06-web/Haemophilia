@@ -90,11 +90,16 @@ def build_session_report(session, rows):
     }
 
 
-def session_expiry(data):
+def session_expiry(data, next_start=None):
+    flexible = data.get('sessionPolicy') == 2
+    if flexible and data.get('startedAt') is not None:
+        return data['startedAt'] + timedelta(hours=1)
     start, stored = data.get('scheduledAt') or data.get('createdAt') or data.get('startedAt'), data.get('expiresAt')
     if start is None:
         return stored
-    limit = start + timedelta(hours=1)
+    limit = start + timedelta(hours=24 if flexible else 1)
+    if flexible and next_start is not None and next_start > start:
+        limit = min(limit, next_start)
     return min(stored, limit) if stored is not None else limit
 
 
@@ -109,7 +114,7 @@ def assignment_key(data):
     return str(data.get('sessionId') or 'legacy')
 
 
-def activation_decision(schedule, patient, doctor, assignment, now: datetime):
+def activation_decision(schedule, patient, doctor, assignment, now: datetime, *, next_start=None, assignment_next_start=None):
     if schedule.get('status') != 'scheduled':
         return 'ignore'
     if not patient or patient.get('doctorId') != schedule.get('doctorId'):
@@ -118,16 +123,19 @@ def activation_decision(schedule, patient, doctor, assignment, now: datetime):
         return 'cancelled'
     if patient.get('accountActive') is False:
         return 'cancelled'
-    if session_expiry(schedule) is None or session_expiry(schedule) <= now:
+    expiry = session_expiry(schedule, next_start)
+    if expiry is None or expiry <= now:
         return 'missed'
     if schedule['scheduledAt'] > now:
         return 'ignore'
-    if assignment and assignment.get('status') in ('assigned', 'active', 'in_progress', 'paused') and session_expiry(assignment) is not None and session_expiry(assignment) > now:
+    assignment_expiry = session_expiry(assignment, assignment_next_start) if assignment else None
+    if assignment and assignment.get('status') in ('assigned', 'active', 'in_progress', 'paused') and assignment_expiry is not None and assignment_expiry > now:
         return 'wait'
     return 'activate'
 
 
 REMINDER_LEAD = timedelta(minutes=15)
+OPEN_ASSIGNMENT_STATUSES = ('assigned', 'active', 'in_progress', 'paused')
 
 
 def _pair_valid(patient, doctor, doctor_id):
@@ -158,9 +166,17 @@ def reminder_is_current(data, recipient, patient, doctor, schedule, now):
     return _pair_valid(patient, doctor, data.get('doctorId'))
 
 
+def assignment_expiring(assignment, now):
+    """An unfinished assignment is due for its final reminder."""
+    if not assignment or assignment.get('status') not in OPEN_ASSIGNMENT_STATUSES:
+        return False
+    expiry = session_expiry(assignment)
+    return expiry is not None and now < expiry <= now + REMINDER_LEAD
+
+
 def notification_is_current(data, recipient, patient, doctor, assignment, now):
     kind = data.get('type')
-    if kind not in ('new_message', 'session_assigned', 'session_completed'):
+    if kind not in ('new_message', 'session_assigned', 'session_expiring', 'session_completed'):
         return True
     patient_id, doctor_id = data.get('patientId'), data.get('doctorId')
     if recipient not in (patient_id, doctor_id) or not patient or patient.get('doctorId') != doctor_id or patient.get('accountActive') is False:
@@ -172,6 +188,10 @@ def notification_is_current(data, recipient, patient, doctor, assignment, now):
                     and (not data.get('assignmentId') or assignment.get('assignmentId') == data.get('assignmentId'))
                     and assignment.get('status') == 'assigned'
                     and session_expiry(assignment) is not None and session_expiry(assignment) > now)
+    if kind == 'session_expiring':
+        return bool(recipient == patient_id and assignment_expiring(assignment, now)
+                    and assignment.get('doctorId') == doctor_id
+                    and assignment_key(assignment) == data.get('assignmentKey'))
     return True
 
 
@@ -184,6 +204,7 @@ def notification_copy(kind, language):
             'support': ('सहायता संदेश', 'आपके सहायता अनुरोध में नया संदेश है।'),
             'session_completed': ('सत्र पूरा हुआ', 'एक रोगी का सत्र समीक्षा के लिए उपलब्ध है।'),
             'session_reminder': ('व्यायाम सत्र जल्द शुरू होगा', 'आपका निर्धारित सत्र 15 मिनट के भीतर शुरू होगा।'),
+            'session_expiring': ('व्यायाम सत्र जल्द समाप्त होगा', 'आपका व्यायाम सत्र 15 मिनट के भीतर समाप्त होगा।'),
             'support_resolved': ('सहायता अनुरोध हल हुआ', 'आपका सहायता अनुरोध हल के रूप में चिह्नित किया गया है।'),
         }.get(kind, ('Somaiya HemoPhysio', 'ऐप में नया अपडेट देखें।'))
     return {
@@ -193,5 +214,6 @@ def notification_copy(kind, language):
         'support': ('Support message', 'Your help request has a new message.'),
         'session_completed': ('Session completed', 'A patient session is available for review.'),
         'session_reminder': ('Exercise session starting soon', 'Your scheduled session starts within 15 minutes.'),
+        'session_expiring': ('Exercise session ending soon', 'Your exercise session expires within 15 minutes.'),
         'support_resolved': ('Help request resolved', 'Your help request was marked as resolved.'),
     }.get(kind, ('Somaiya HemoPhysio', 'Open the app to view an update.'))

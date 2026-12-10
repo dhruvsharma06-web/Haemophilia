@@ -100,6 +100,64 @@ void main() {
     data['sessionId'] = 'patient_recording';
     expect(assignmentKey(data), key);
   });
+  test('flexible start cutoff is the next opening or 24 hours', () {
+    final data = <String, dynamic>{
+      'status': 'assigned',
+      'sessionPolicy': flexibleSessionPolicy,
+      'scheduledAt': start,
+    };
+    final next = start.add(const Duration(hours: 4));
+    expect(sessionExpiry(data), start.add(sessionStartWindow));
+    expect(sessionExpiry(data, nextStart: next), next);
+    expect(
+      assignmentAvailable(
+        data,
+        next.subtract(const Duration(seconds: 1)),
+        nextStart: next,
+      ),
+      true,
+    );
+    expect(assignmentAvailable(data, next, nextStart: next), false);
+    expect(expiredSessionLabel(data), 'Missed');
+    expect(
+      nextSessionOccurrence(data, [
+        SessionOccurrence('same', start),
+        SessionOccurrence('next', next),
+        SessionOccurrence('late', next.add(const Duration(hours: 4))),
+      ])?.id,
+      'next',
+    );
+  });
+  test('started and paused flexible assignments keep their first hour', () {
+    final next = start.add(const Duration(hours: 2));
+    final started = next.subtract(const Duration(minutes: 2));
+    final finish = started.add(sessionAvailability);
+    final data = <String, dynamic>{
+      'status': 'paused',
+      'sessionPolicy': flexibleSessionPolicy,
+      'scheduledAt': start,
+      'startedAt': started,
+      'updatedAt': next,
+    };
+    expect(sessionExpiry(data, nextStart: next), finish);
+    expect(assignmentAvailable(data, next, nextStart: next), true);
+    expect(assignmentAvailable(data, finish, nextStart: next), false);
+    expect(expiredSessionLabel(data), 'Incomplete');
+  });
+  test('draft and cancelled sessions do not close the earlier window', () {
+    final schedule = {
+      'status': 'scheduled',
+      'managedSeries': true,
+      'seriesId': 's',
+    };
+    expect(isPublishedSchedule(schedule, {}), false);
+    expect(isPublishedSchedule(schedule, {'s'}), true);
+    expect(
+      isPublishedSchedule({...schedule, 'status': 'cancelled'}, {'s'}),
+      false,
+    );
+    expect(isPublishedSchedule({...schedule, 'status': 'activated'}, {}), true);
+  });
   test('malformed legacy clocks are unavailable without crashing', () {
     for (final value in ['not a timestamp', 123, <String, dynamic>{}]) {
       final data = <String, dynamic>{

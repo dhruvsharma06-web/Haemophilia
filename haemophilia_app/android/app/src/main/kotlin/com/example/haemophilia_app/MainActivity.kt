@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -12,7 +13,12 @@ class MainActivity : FlutterActivity() {
     private var localPose: LocalPoseBridge? = null
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        localPose = LocalPoseBridge(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
+        localPose = LocalPoseBridge(
+            flutterEngine.dartExecutor.binaryMessenger, applicationContext,
+        ) { keepScreenOn ->
+            val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            if (keepScreenOn) window.addFlags(flag) else window.clearFlags(flag)
+        }
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel("haemophilia_notifications", "Messages and sessions", NotificationManager.IMPORTANCE_HIGH)

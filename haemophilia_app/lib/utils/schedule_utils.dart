@@ -35,6 +35,8 @@ List<DateTime> scheduledOccurrences({
 }
 
 const sessionAvailability = Duration(hours: 1);
+const sessionStartWindow = Duration(hours: 24);
+const flexibleSessionPolicy = 2;
 const unfinishedSessionStatuses = {
   'assigned',
   'active',
@@ -52,22 +54,34 @@ DateTime? sessionDate(dynamic value) {
   }
 }
 
-/// Every unfinished assignment uses its original scheduled start, never a
-/// resume/update time. Legacy records fall back to their original creation time.
-DateTime? sessionExpiry(Map<String, dynamic> data) {
+/// New assignments have a start cutoff and a separate, fixed completion window.
+DateTime? sessionExpiry(Map<String, dynamic> data, {DateTime? nextStart}) {
+  final flexible = data['sessionPolicy'] == flexibleSessionPolicy;
+  final started = sessionDate(data['startedAt']);
+  if (flexible && started != null) return started.add(sessionAvailability);
   final start = sessionDate(
     data['scheduledAt'] ?? data['createdAt'] ?? data['startedAt'],
   );
   final stored = sessionDate(data['expiresAt']);
   if (start == null) return stored;
-  final limit = start.add(sessionAvailability);
-  return stored != null && stored.isBefore(limit) ? stored : limit;
+  final limit = start.add(flexible ? sessionStartWindow : sessionAvailability);
+  final cutoff = stored != null && stored.isBefore(limit) ? stored : limit;
+  return flexible &&
+          nextStart != null &&
+          nextStart.isAfter(start) &&
+          nextStart.isBefore(cutoff)
+      ? nextStart
+      : cutoff;
 }
 
-bool assignmentAvailable(Map<String, dynamic> data, DateTime now) {
+bool assignmentAvailable(
+  Map<String, dynamic> data,
+  DateTime now, {
+  DateTime? nextStart,
+}) {
   if (!unfinishedSessionStatuses.contains(data['status'])) return false;
   final start = sessionDate(data['scheduledAt']);
-  final end = sessionExpiry(data);
+  final end = sessionExpiry(data, nextStart: nextStart);
   return end != null &&
       (start == null || !now.isBefore(start)) &&
       now.isBefore(end);
@@ -82,8 +96,59 @@ String assignmentKey(Map<String, dynamic> data) {
   return (data['sessionId'] ?? 'legacy').toString();
 }
 
-bool sessionExpired(Map<String, dynamic> data, DateTime now) =>
-    data['status'] == 'expired' ||
-    data['status'] == 'missed' ||
-    (unfinishedSessionStatuses.contains(data['status']) &&
-        (sessionExpiry(data) == null || !now.isBefore(sessionExpiry(data)!)));
+bool sessionExpired(
+  Map<String, dynamic> data,
+  DateTime now, {
+  DateTime? nextStart,
+}) {
+  final expiry = sessionExpiry(data, nextStart: nextStart);
+  return data['status'] == 'expired' ||
+      data['status'] == 'missed' ||
+      (unfinishedSessionStatuses.contains(data['status']) &&
+          (expiry == null || !now.isBefore(expiry)));
+}
+
+String expiredSessionLabel(Map<String, dynamic> data) =>
+    data['startedAt'] != null ||
+        (data['sessionId']?.toString() ?? '').isNotEmpty
+    ? 'Incomplete'
+    : 'Missed';
+
+bool isPublishedSchedule(Map<String, dynamic> data, Set<String> readySeries) {
+  if (const [
+    'activated',
+    'completed',
+    'expired',
+    'missed',
+  ].contains(data['status'])) {
+    return true;
+  }
+  return data['status'] == 'scheduled' &&
+      (data['managedSeries'] != true || readySeries.contains(data['seriesId']));
+}
+
+class SessionOccurrence {
+  const SessionOccurrence(this.id, this.start);
+
+  final String id;
+  final DateTime start;
+}
+
+/// [occurrences] is sorted by opening time and belongs to one patient/doctor.
+SessionOccurrence? nextSessionOccurrence(
+  Map<String, dynamic> data,
+  List<SessionOccurrence> occurrences,
+) {
+  if (data['sessionPolicy'] != flexibleSessionPolicy ||
+      data['startedAt'] != null) {
+    return null;
+  }
+  final start = sessionDate(data['scheduledAt'] ?? data['createdAt']);
+  final cutoff = sessionExpiry(data);
+  if (start == null || cutoff == null) return null;
+  for (final occurrence in occurrences) {
+    if (!occurrence.start.isBefore(cutoff)) break;
+    if (occurrence.start.isAfter(start)) return occurrence;
+  }
+  return null;
+}

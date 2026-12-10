@@ -25,7 +25,11 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One frame in flight. YUV packing and error-photo rendering never run on the UI thread. */
-class LocalPoseBridge(messenger: BinaryMessenger, private val appContext: Context) {
+class LocalPoseBridge(
+    messenger: BinaryMessenger,
+    private val appContext: Context,
+    setKeepScreenOn: (Boolean) -> Unit,
+) {
     private val channel = MethodChannel(messenger, "hemo/local_pose")
     private val executor = Executors.newSingleThreadExecutor()
     /** JPEG encoding for review photos and snapshots, so it never delays pose detection. */
@@ -62,6 +66,10 @@ class LocalPoseBridge(messenger: BinaryMessenger, private val appContext: Contex
     init {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "keepScreenOn" -> {
+                    setKeepScreenOn(call.arguments == true)
+                    result.success(null)
+                }
                 "initialize" -> {
                     val sideways = call.argument<Boolean>("sideways") == true
                     val world = call.argument<Boolean>("worldPose") == true
