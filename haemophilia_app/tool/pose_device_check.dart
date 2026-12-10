@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:haemophilia_app/services/local_pose_service.dart';
 import 'package:haemophilia_app/services/exercise_rules.dart';
+import 'package:haemophilia_app/services/lower_body_assessment.dart';
 import 'package:haemophilia_app/utils/exercise_utils.dart';
 
 Future<void> main() async {
@@ -92,7 +93,9 @@ class _CheckState extends State<_Check> {
       final controller = camera!;
       for (final exercise in kAllExercises.map((entry) => entry.id)) {
         final pose = LocalPoseService();
-        final engine = ExerciseRulesAssessment(exercise);
+        final engine = ExerciseRule.forExercise(exercise).isUpperBody
+            ? ExerciseRulesAssessment(exercise)
+            : LowerBodyAssessment(exercise);
         await pose.initialize(exercise);
         if (mounted) {
           setState(

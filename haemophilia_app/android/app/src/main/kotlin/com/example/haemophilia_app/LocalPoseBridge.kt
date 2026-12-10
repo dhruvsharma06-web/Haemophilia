@@ -63,21 +63,26 @@ class LocalPoseBridge(messenger: BinaryMessenger, private val appContext: Contex
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "initialize" -> {
-                    allowSideways = call.argument<Boolean>("sideways") == true
-                    useWorldPose = call.argument<Boolean>("worldPose") == true
-                    useTemporalPose = useWorldPose && call.argument<Boolean>("temporalPose") == true
-                    try {
-                        if (detector == null) detector = PoseDetection.getClient(
-                            PoseDetectorOptions.Builder().setDetectorMode(PoseDetectorOptions.STREAM_MODE).build())
-                        if (useWorldPose) {
-                            if (useTemporalPose) temporalLandmarker() else worldLandmarker()
+                    val sideways = call.argument<Boolean>("sideways") == true
+                    val world = call.argument<Boolean>("worldPose") == true
+                    val temporal = world && call.argument<Boolean>("temporalPose") == true
+                    executor.execute {
+                        try {
+                            if (world) {
+                                if (temporal) temporalLandmarker() else worldLandmarker()
+                            } else if (detector == null) {
+                                detector = PoseDetection.getClient(
+                                    PoseDetectorOptions.Builder().setDetectorMode(PoseDetectorOptions.STREAM_MODE).build())
+                            }
+                            allowSideways = sideways
+                            useTemporalPose = temporal
+                            useWorldPose = world
+                            main.post { result.success(null) }
+                        } catch (failure: Throwable) {
+                            if (failure !is Exception && failure !is LinkageError) throw failure
+                            val code = if (world) "WORLD_POSE_UNAVAILABLE" else "POSE_UNAVAILABLE"
+                            main.post { result.error(code, failure.message ?: failure.javaClass.simpleName, null) }
                         }
-                        result.success(null)
-                    } catch (failure: Throwable) {
-                        if (failure !is Exception && failure !is LinkageError) throw failure
-                        val code = if (useWorldPose) "WORLD_POSE_UNAVAILABLE" else "POSE_UNAVAILABLE"
-                        useWorldPose = false
-                        result.error(code, failure.message ?: failure.javaClass.simpleName, null)
                     }
                 }
                 "reset" -> {
@@ -95,7 +100,7 @@ class LocalPoseBridge(messenger: BinaryMessenger, private val appContext: Contex
                 }
                 "detect" -> {
                     val arguments = call.arguments as? Map<*, *>
-                    if (arguments == null || detector == null) {
+                    if (arguments == null || (!useWorldPose && detector == null)) {
                         result.error("NOT_READY", "Initialize joint tracking first.", null)
                     } else if (!busy.compareAndSet(false, true)) {
                         result.success(null) // Drop, never queue a stale image.
@@ -356,13 +361,13 @@ class LocalPoseBridge(messenger: BinaryMessenger, private val appContext: Contex
         return (0..32).map { id ->
             val p = pose[id]
             val xy = cameraCoordinates(p.x().toDouble(), p.y().toDouble(), extra)
-            mapOf(
-                "x" to xy.first,
-                "y" to xy.second,
-                "z" to p.z().toDouble(),
-                "visibility" to (p.visibility().orElse(0f)).toDouble(),
-                "presence" to (p.presence().orElse(0f)).toDouble(),
-            )
+            buildMap {
+                put("x", xy.first)
+                put("y", xy.second)
+                put("z", p.z().toDouble())
+                put("visibility", p.visibility().orElse(0f).toDouble())
+                if (p.presence().isPresent) put("presence", p.presence().get().toDouble())
+            }
         }
     }
 

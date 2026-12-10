@@ -31,6 +31,8 @@ import '../../utils/app_localizations.dart';
 import '../../utils/exercise_utils.dart';
 import '../../widgets/exercise_demo/exercise_demo_dialog.dart';
 
+export '../../utils/wireframe_style.dart' show LiveLandmark;
+
 // ================================================================
 // BACKGROUND ISOLATE FRAME CONVERSION (ULTRA-FAST YUV420 -> JPEG)
 // ================================================================
@@ -122,8 +124,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   late final AnimationController _poseAnimation;
   List<LiveLandmark> _poseFrom = [];
   List<LiveLandmark> _poseTo = [];
-  DateTime? _lastPoseReceived;
-  double _poseIntervalMs = 80;
+  final _wireframe = WireframeTracker();
+  Duration? _lastPoseReceived;
+  Timer? _wireframeTimeout;
   String? _latestErrorFrame;
 
   Future<void> _retryConnection() async {
@@ -326,16 +329,10 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       ..addListener(() {
         if (_poseFrom.length != 33 || _poseTo.length != 33) return;
         final t = _poseAnimation.value;
-        _landmarksNotifier.value = List.generate(33, (i) {
-          final a = _poseFrom[i];
-          final b = _poseTo[i];
-          return LiveLandmark(
-            x: a.x + (b.x - a.x) * t,
-            y: a.y + (b.y - a.y) * t,
-            z: a.z + (b.z - a.z) * t,
-            visibility: a.visibility + (b.visibility - a.visibility) * t,
-          );
-        });
+        _landmarksNotifier.value = List.generate(
+          33,
+          (i) => LiveLandmark.blend(_poseFrom[i], _poseTo[i], t),
+        );
       });
 
     _resolvedDoctorId = widget.assignedDoctorId ?? '';
@@ -790,6 +787,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   Future<void> _stopLocalAssessment() async {
     _poseGeneration++;
     _assessmentReady = false;
+    _clearWireframe();
     _rules?.resetTracking();
     _repReviewFrame = null;
     await _poseService.reset();
@@ -826,21 +824,15 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
       if (landmarksData is List) {
         for (final item in landmarksData) {
-          if (item is Map) {
-            newLandmarks.add(
-              LiveLandmark(
-                x: _toDouble(item['x']),
-                y: _toDouble(item['y']),
-                z: _toDouble(item['z']),
-                visibility: _toDouble(item['visibility']),
-              ),
-            );
-          }
+          newLandmarks.add(
+            item is Map ? LiveLandmark.fromMap(item) : LiveLandmark.hidden,
+          );
         }
       }
 
       final completedRep = data['completed_rep'];
       final bool hasCompletedRep = completedRep is Map;
+      var advanceExercise = false;
 
       // State transition debugging (only emits when state actually changes)
       final String backendState = data['state']?.toString().toUpperCase() ?? '';
@@ -905,8 +897,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
           }
 
           if (target > 0 && _currentCorrectReps >= target) {
-            _switchingExercise = true;
-            unawaited(_handleAssignedTargetReached());
+            advanceExercise = true;
           }
         }
 
@@ -936,9 +927,16 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               : null);
       if (errorImage != null) _latestErrorFrame = errorImage;
 
-      // 1. Update pose landmarks and form immediately without widget tree rebuild
       final newForm = data['form']?.toString() ?? _form;
-      _formNotifier.value = newForm;
+      _formNotifier.value = _wireframe.formForFrame(
+        liveForm: newForm,
+        stage: backendState,
+        tracking: data['tracking_valid'] != false,
+        elapsed: _assessmentClock.elapsed,
+        completedRepForm: hasCompletedRep
+            ? completedRep['form']?.toString()
+            : null,
+      );
       _updateLandmarksAdaptive(newLandmarks);
 
       // 2. Extract stats & check if UI rebuild is needed
@@ -1005,6 +1003,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         }
         _syncActiveSessionProgress(force: hasCompletedRep);
       }
+      // Record the last rep and queue its writes before switching or completing.
+      if (advanceExercise) {
+        _switchingExercise = true;
+        unawaited(_handleAssignedTargetReached());
+      }
     } catch (e) {
       debugPrint('Could not process assessment measurements: $e');
     }
@@ -1039,6 +1042,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
     try {
       _poseGeneration++;
+      _clearWireframe();
       await _poseService.reset();
       // Lying exercises need native sideways pose search. Reset alone keeps
       // the old exercise's sideways setting, so configure each new exercise.
@@ -1074,7 +1078,6 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
       _lastCompletedRep = null;
       _latestErrorFrame = null;
-      _lastPoseReceived = null;
 
       _repCount = 0;
 
@@ -1336,61 +1339,39 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   }
 
   void _updateLandmarksAdaptive(List<LiveLandmark> next) {
-    final received = DateTime.now();
     if (next.length != 33) {
-      _poseAnimation.stop();
-      _landmarksNotifier.value = [];
-      _lastPoseReceived = null;
+      _clearWireframe();
       return;
     }
-    if (_lastPoseReceived != null) {
-      final interval = received.difference(_lastPoseReceived!).inMilliseconds;
-      _poseIntervalMs = (_poseIntervalMs * 0.6 + interval * 0.4)
-          .clamp(50, 200)
-          .toDouble();
-    }
+    final received = _assessmentClock.elapsed;
+    final previous = _lastPoseReceived ?? received;
     _lastPoseReceived = received;
-    // Interpolate over the measured response interval rather than freezing
-    // after 50ms on a slower network. No extrapolated pose is sent to the AI.
-    _poseAnimation.duration = Duration(milliseconds: _poseIntervalMs.round());
-
+    _wireframeTimeout?.cancel();
+    _wireframeTimeout = Timer(
+      const Duration(milliseconds: 900),
+      _clearWireframe,
+    );
+    _poseAnimation.duration = Duration(
+      milliseconds: (received - previous).inMilliseconds.clamp(35, 110),
+    );
+    final smoothed = _wireframe.update(next);
     final current = _landmarksNotifier.value;
     if (current.length != 33) {
-      _landmarksNotifier.value = next;
+      _landmarksNotifier.value = smoothed;
       return;
     }
-
-    final List<LiveLandmark> smoothed = List<LiveLandmark>.generate(33, (i) {
-      final a = current[i];
-      final b = next[i];
-
-      final dx = b.x - a.x;
-      final dy = b.y - a.y;
-      final distSq = dx * dx + dy * dy;
-
-      // Adaptive smoothing factor:
-      // Follow large movements directly; gently suppress small stationary jitter.
-      final double alpha;
-      if (distSq >= 0.0016) {
-        alpha = 1.0;
-      } else if (distSq <= 0.0001) {
-        alpha = 0.70;
-      } else {
-        final t = (distSq - 0.0001) / 0.0015;
-        alpha = 0.70 + 0.30 * t;
-      }
-
-      return LiveLandmark(
-        x: a.x + dx * alpha,
-        y: a.y + dy * alpha,
-        z: a.z + (b.z - a.z) * alpha,
-        visibility: a.visibility + (b.visibility - a.visibility) * alpha,
-      );
-    });
-
     _poseFrom = current;
     _poseTo = smoothed;
     _poseAnimation.forward(from: 0);
+  }
+
+  void _clearWireframe() {
+    _wireframeTimeout?.cancel();
+    _poseAnimation.stop();
+    _wireframe.clear();
+    _lastPoseReceived = null;
+    _landmarksNotifier.value = const [];
+    _formNotifier.value = 'Waiting';
   }
 
   Future<void> _showErrorFrame(String url) async {
@@ -1436,6 +1417,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
       if (mounted) {
         setState(() {
+          _assessmentReady = false;
           _connectionError = tr('Could not start the camera. Please retry.');
         });
       }
@@ -1590,16 +1572,16 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       }
       _handleAssessmentState(state);
     } catch (error) {
+      if (!mounted || generation != _poseGeneration) return;
       debugPrint('On-device pose processing failed: $error');
       _rules?.resetTracking();
       _assessmentReady = false;
-      if (mounted) {
-        setState(
-          () => _connectionError = tr(
-            'Could not process camera frames. Please retry.',
-          ),
-        );
-      }
+      _clearWireframe();
+      setState(
+        () => _connectionError = tr(
+          'Could not process camera frames. Please retry.',
+        ),
+      );
     } finally {
       _processedPoses++;
       _poseTimeTotalMs += timer.elapsedMicroseconds / 1000;
@@ -1698,6 +1680,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
   Future<void> _autoPauseStateInBackground() async {
     _backgroundPaused = true;
+    _poseGeneration++;
+    _clearWireframe();
+    _rules?.resetTracking();
     try {
       if (_controller?.value.isStreamingImages == true) {
         await _controller!.stopImageStream();
@@ -3658,6 +3643,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _isExitingOrSaving = true;
     _streaming = false;
     _assessmentReady = false;
+    _wireframeTimeout?.cancel();
     _poseAnimation.dispose();
 
     _landmarksNotifier.dispose();
@@ -3693,36 +3679,10 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 }
 
 // ================================================================
-// LANDMARK MODEL
-// ================================================================
-
-class LiveLandmark {
-  final double x;
-  final double y;
-  final double z;
-  final double visibility;
-
-  const LiveLandmark({
-    required this.x,
-    required this.y,
-    required this.z,
-    required this.visibility,
-  });
-}
-
-// ================================================================
 // POSE PAINTER (OPTIMIZED + ISOLATED REPAINT)
 // ================================================================
 
 class PosePainter extends CustomPainter {
-  bool _visible(LiveLandmark point) =>
-      point.visibility >= .4 &&
-      point.x.isFinite &&
-      point.y.isFinite &&
-      point.x >= 0 &&
-      point.x <= 1 &&
-      point.y >= 0 &&
-      point.y <= 1;
   final ValueNotifier<List<LiveLandmark>> landmarksNotifier;
   final ValueNotifier<String> formNotifier;
   final bool isFrontCamera;
@@ -3820,7 +3780,7 @@ class PosePainter extends CustomPainter {
       final int first = connection[0];
       final int second = connection[1];
 
-      if (!_visible(landmarks[first]) || !_visible(landmarks[second])) {
+      if (!landmarks[first].drawable || !landmarks[second].drawable) {
         continue;
       }
 
@@ -3828,7 +3788,7 @@ class PosePainter extends CustomPainter {
     }
 
     for (int i = 0; i < 33; i++) {
-      if (!_visible(landmarks[i])) {
+      if (!landmarks[i].drawable) {
         continue;
       }
 

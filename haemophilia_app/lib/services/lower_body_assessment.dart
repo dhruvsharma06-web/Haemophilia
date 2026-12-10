@@ -283,6 +283,8 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
               : 'Move smoothly toward the target angle.'
         : _ready
         ? 'Begin slowly within your comfortable range.'
+        : rule.id == kHeelSlide
+        ? 'Lie supine on a flat surface with both legs extended relaxed.'
         : 'Return to the starting position and keep the joints visible.';
     return _state(landmarks, angle, feedback);
   }
