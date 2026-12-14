@@ -14,7 +14,7 @@ class LocalPoseService {
   Future<void> initialize(String exercise) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       throw StateError(
-        'On-device exercise tracking currently requires an Android phone.',
+        'Live exercise tracking needs the Android app or the web app in Safari/Chrome.',
       );
     }
     final id = normalizeExerciseId(exercise);
