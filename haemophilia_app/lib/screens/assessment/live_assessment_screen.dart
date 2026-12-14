@@ -17,6 +17,7 @@ import '../../widgets/session_safety_dialog.dart';
 
 import '../../services/assessment_history_service.dart';
 import '../../services/local_pose_service.dart';
+import '../../services/pose/web_pose_source.dart';
 import '../../services/exercise_rules.dart';
 import '../../services/lower_body_assessment.dart';
 import '../../services/patient_calibration.dart';
@@ -104,6 +105,12 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   // ============================================================
 
   final LocalPoseService _poseService = LocalPoseService();
+
+  /// Web only (iPhone Safari / Chrome): browser pose source that replaces the
+  /// camera plugin and the Android native bridge. Always null on Android.
+  WebPoseSource? _webPose;
+  WebPoseSource? _pendingWebPose;
+  String? _webPoseExercise;
   ExerciseRulesAssessment? _rules;
 
   /// Patient-specific targets, loaded once per exercise before tracking starts.
@@ -146,16 +153,18 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     try {
       await _stopLocalAssessment();
       if (!mounted || _terminalSession) return;
-      if (_controller == null) await _initializeCamera();
+      if (!_hasCamera) await _initializeCamera();
       await _startTracking();
     } catch (e) {
       if (mounted) {
         setState(() {
           _assessmentReady = false;
-          _connectionError = firebaseErrorMessage(
-            e,
-            fallback: 'Could not start joint tracking. Please retry.',
-          );
+          _connectionError = e is WebPoseUnavailable
+              ? _webPoseErrorText(e)
+              : firebaseErrorMessage(
+                  e,
+                  fallback: 'Could not start joint tracking. Please retry.',
+                );
         });
       }
     } finally {
@@ -290,6 +299,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _isExitingOrSaving = true;
     _deadlineTimer?.cancel();
     try {
+      if (kIsWeb) _webPose?.stop();
       if (_controller?.value.isStreamingImages == true) {
         await _controller!.stopImageStream();
       }
@@ -475,6 +485,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       await _poseService.keepScreenOn(true);
       if (!mounted || _terminalSession) return;
       await _initializeCamera();
+      if (kIsWeb) await _keepScreenOn(true);
       await _startTracking();
     } catch (e) {
       debugPrint('Live assessment initialization error: $e');
@@ -484,7 +495,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       setState(() {
         _initializing = false;
         _assessmentReady = false;
-        _connectionError = e is StateError
+        _connectionError = e is WebPoseUnavailable
+            ? _webPoseErrorText(e)
+            : e is StateError
             ? tr(e.message.toString())
             : firebaseErrorMessage(
                 e,
@@ -715,7 +728,85 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   // CAMERA INITIALIZATION
   // ============================================================
 
+  bool get _hasCamera => kIsWeb ? _webPose != null : _controller != null;
+
+  Future<Uint8List?> _captureSnapshot({int maxSide = 640}) => kIsWeb
+      ? (_webPose?.snapshot(maxSide: maxSide) ?? Future<Uint8List?>.value())
+      : _poseService.snapshot(maxSide: maxSide);
+
+  Future<Uint8List?> _captureReviewImage() => kIsWeb
+      ? (_webPose?.reviewImage() ?? Future<Uint8List?>.value())
+      : _poseService.reviewImage();
+
+  Future<void> _keepScreenOn(bool enabled) async {
+    if (kIsWeb) {
+      try {
+        await _webPose?.keepScreenOn(enabled);
+      } catch (e) {
+        debugPrint('Screen wake lock unavailable: $e');
+      }
+      return;
+    }
+    await _poseService.keepScreenOn(enabled);
+  }
+
+  /// WebPoseUnavailable messages already carry the patient-facing guidance,
+  /// including how to allow the camera in Safari.
+  String _webPoseErrorText(WebPoseUnavailable e) => e.message;
+
+  /// Web: the engine lost the camera or the model mid-session and could not
+  /// recover. Drop the source so Retry opens the camera again from scratch.
+  void _onWebPoseFailed(WebPoseUnavailable error) {
+    debugPrint('Web pose stopped: ${error.code}');
+    _streaming = false;
+    _webPose?.dispose();
+    if (!mounted) {
+      _webPose = null;
+      return;
+    }
+    setState(() {
+      _webPose = null;
+      _webPoseExercise = null;
+      _assessmentReady = false;
+      _connectionError = _webPoseErrorText(error);
+    });
+  }
+
+  /// Web: opens the browser camera and loads the pose model for the current
+  /// exercise. The preview needs the frame size and lens from this step.
+  Future<void> _initializeWebPose(String exercise) async {
+    // Release the previous camera first (iOS allows one capture session). The
+    // field stays set until the new source is ready so the preview does not
+    // flash the error screen.
+    _webPose?.dispose();
+    final source = WebPoseSource();
+    // Tracked while loading so leaving the screen mid-load releases the camera.
+    _pendingWebPose = source;
+    try {
+      await source.initialize(exercise);
+    } catch (_) {
+      source.dispose();
+      if (mounted) setState(() => _webPose = null);
+      rethrow;
+    } finally {
+      if (identical(_pendingWebPose, source)) _pendingWebPose = null;
+    }
+    if (!mounted) {
+      source.dispose();
+      return;
+    }
+    setState(() {
+      _webPose = source;
+      _webPoseExercise = normalizeExerciseId(exercise);
+      _cameraReady = true;
+    });
+  }
+
   Future<void> _initializeCamera() async {
+    if (kIsWeb) {
+      await _initializeWebPose(_currentAssignedExercise());
+      return;
+    }
     _cameras = await availableCameras();
 
     if (_cameras.isEmpty) {
@@ -807,6 +898,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     }
     _assessmentStarting = true;
     final generation = _poseGeneration;
+    var restartWebStream = false;
     if (mounted) {
       setState(() {
         _connectionStatus = 'Starting joint tracking...';
@@ -815,7 +907,19 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     }
     try {
       final exercise = _currentAssignedExercise();
-      await _poseService.initialize(exercise);
+      if (kIsWeb) {
+        // The browser source picks its model from the exercise at init time,
+        // so reopen it only when the exercise changed.
+        if (_webPose == null ||
+            _webPoseExercise != normalizeExerciseId(exercise)) {
+          // A new source has no callback yet; restart it once tracking is ready.
+          restartWebStream = _streaming;
+          _streaming = false;
+          await _initializeWebPose(exercise);
+        }
+      } else {
+        await _poseService.initialize(exercise);
+      }
       await _ensureCalibration(exercise);
       if (!mounted || _terminalSession || generation != _poseGeneration) return;
       _rules = _createLocalRules(
@@ -826,11 +930,14 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       _consecutiveFrameErrors = 0;
       _assessmentReady = true;
       setState(() => _connectionStatus = 'On-device tracking');
+      if (restartWebStream) unawaited(_startImageStream());
     } catch (error) {
       _assessmentReady = false;
       if (mounted) {
         setState(
-          () => _connectionError = error is StateError
+          () => _connectionError = error is WebPoseUnavailable
+              ? _webPoseErrorText(error)
+              : error is StateError
               ? tr(error.message.toString())
               : tr('Could not start joint tracking. Please retry.'),
         );
@@ -847,7 +954,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _rules?.resetTracking();
     _repReviewFrame = null;
     _reviewFrameRequested = false;
-    await _poseService.reset();
+    if (kIsWeb) {
+      _webPose?.reset();
+    } else {
+      await _poseService.reset();
+    }
   }
 
   // ============================================================
@@ -1150,6 +1261,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
     // 1. Immediately stop the camera stream
     try {
+      if (kIsWeb) _webPose?.stop();
       if (_controller != null && _controller!.value.isStreamingImages) {
         await _controller!.stopImageStream();
       }
@@ -1435,7 +1547,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
   Future<void> _startImageStream() async {
     if (_terminalSession) return;
-    if (_controller == null) {
+    if (!_hasCamera) {
       return;
     }
 
@@ -1448,6 +1560,24 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         'Waiting for local tracking before starting the camera stream.',
       );
 
+      return;
+    }
+
+    if (kIsWeb) {
+      try {
+        _webPose!.start(_handlePoseThrottled, onError: _onWebPoseFailed);
+        _streaming = true;
+      } catch (e) {
+        debugPrint('Could not start web pose stream: $e');
+        if (mounted) {
+          setState(() {
+            _assessmentReady = false;
+            _connectionError = e is WebPoseUnavailable
+                ? _webPoseErrorText(e)
+                : tr('Could not start the camera. Please retry.');
+          });
+        }
+      }
       return;
     }
 
@@ -1506,119 +1636,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
           _completed) {
         return;
       }
-      final landmarks = (pose['landmarks'] as List)
-          .map((p) => Map<String, dynamic>.from(p as Map))
-          .toList();
-      final state = _rules!.update(
-        landmarks,
-        (pose['width'] as num).toDouble(),
-        (pose['height'] as num).toDouble(),
-        timestamp,
-        worldLandmarks: (pose['world_landmarks'] as List?)
-            ?.map((point) => Map<String, dynamic>.from(point as Map))
-            .toList(),
-        angleSource: pose['angle_source'] as String?,
-      );
-      _consecutiveFrameErrors = 0;
-      if (kDebugMode &&
-          const bool.fromEnvironment('POSE_DIAGNOSTICS') &&
-          _processedPoses < 1800 &&
-          [
-            kShoulderRotation,
-            kAssistedElbowFlexionV5,
-          ].contains(_rules!.rule.id)) {
-        List<List<Object?>> pack(Object? raw, {bool hands = true}) {
-          if (raw is! List) return [];
-          return [
-            for (final i
-                in hands
-                    ? [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
-                    : [11, 12, 13, 14, 15, 16, 23, 24])
-              if (i < raw.length)
-                [
-                  i,
-                  for (final key in ['x', 'y', 'z', 'visibility'])
-                    raw[i][key] is num && (raw[i][key] as num).isFinite
-                        ? ((raw[i][key] as num).toDouble() * 10000).round() /
-                              10000
-                        : null,
-                ],
-          ];
-        }
-
-        debugPrint(
-          'POSE_IMAGE ${jsonEncode({'exercise': _rules!.rule.id, 't': timestamp, 'width': pose['width'], 'height': pose['height'], 'source': state['angle_source'], 'model': pose['pose_model'], 'mode': pose['pose_mode'], 'image': pack(pose['landmarks']), 'stage': state['state'], 'hand': state['expected_hand'], 'reps': state['rep_count'], 'form': state['form']})}',
-        );
-        debugPrint(
-          'POSE_WORLD ${jsonEncode({'exercise': _rules!.rule.id, 't': timestamp, 'world': pack(pose['world_landmarks'], hands: false)})}',
-        );
-      }
-      if (kDebugMode &&
-          _processedPoses % 30 == 0 &&
-          [
-            kShoulderRotation,
-            kAssistedElbowFlexionV5,
-          ].contains(_rules!.rule.id)) {
-        debugPrint(
-          'EXERCISE_DIAGNOSTIC ${jsonEncode({
-            'exercise': _rules!.rule.id,
-            'source': state['angle_source'] ?? pose['angle_source'] ?? 'mlkit_image',
-            'stage': state['state'],
-            'hand': state['expected_hand'],
-            'left': state['left_angle'],
-            'right': state['right_angle'],
-            'reps': state['rep_count'],
-            'support_distance_ratio': state['support_distance_ratio'],
-            'support_contact_ratio': state['support_contact_ratio'],
-            'movement_protocol': state['movement_protocol'],
-            'form': state['form'],
-            'error': state['error_type'],
-            'pose_model': pose['pose_model'],
-            'pose_mode': pose['pose_mode'],
-            'posture': state['tracking_metrics'],
-            'feedback': state['feedback'],
-            'visibility': {
-              for (final index in [11, 12, 13, 14, 15, 16, 23, 24]) '$index': landmarks.length > index ? landmarks[index]['visibility'] : null,
-            },
-          })}',
-        );
-      }
-      if (state['state'] == 'READY') {
-        _repReviewFrame = null;
-        _reviewFrameRequested = false;
-        _latestErrorFrame = null;
-      }
-      if (_assignedMode) {
-        _snapshots.observe(
-          exercise: _currentAssignedExercise(),
-          sessionId: _sessionId,
-          state: state,
-          landmarks: landmarks,
-          capture: _poseService.snapshot,
-        );
-      }
-      final rep = state['completed_rep'];
-      if (!_reviewFrameRequested &&
-          (state['form'] == 'incorrect' ||
-              (rep is Map && rep['form'] == 'incorrect'))) {
-        _reviewFrameRequested = true;
-        final bytes = await _poseService.reviewImage();
-        if (bytes != null && generation == _poseGeneration) {
-          _repReviewFrame = 'data:image/jpeg;base64,${base64Encode(bytes)}';
-          state['error_frame_url'] = _repReviewFrame;
-        }
-      }
-      if (rep is Map && rep['form'] == 'incorrect' && _repReviewFrame != null) {
-        rep['error_frame_url'] = _repReviewFrame;
-      }
-      if (!mounted ||
-          generation != _poseGeneration ||
-          _isExitingOrSaving ||
-          _backgroundPaused ||
-          _completed) {
-        return;
-      }
-      _handleAssessmentState(state);
+      await _handlePose(pose, generation: generation, timestamp: timestamp);
     } catch (error) {
       if (!mounted || generation != _poseGeneration) return;
       debugPrint('On-device pose processing failed: $error');
@@ -1646,6 +1664,177 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               .clamp(66, 200);
       _processingFrame = false;
     }
+  }
+
+  /// Web entry point: same guards and throttle as [_processCameraImage], with
+  /// the pose already produced by the browser source (which also throttles).
+  Future<void> _handlePoseThrottled(Map<String, dynamic> pose) async {
+    if (!mounted ||
+        _isExitingOrSaving ||
+        _backgroundPaused ||
+        _completed ||
+        _switchingExercise ||
+        !_assessmentReady ||
+        _rules == null ||
+        _processingFrame) {
+      return;
+    }
+    final now = DateTime.now();
+    if (now.difference(_lastPoseDispatched).inMilliseconds <
+        _processingIntervalMs) {
+      return;
+    }
+    _processingFrame = true;
+    _lastPoseDispatched = now;
+    final generation = _poseGeneration;
+    final timestamp = _assessmentClock.elapsedMicroseconds / 1000000;
+    final timer = Stopwatch()..start();
+    try {
+      await _handlePose(pose, generation: generation, timestamp: timestamp);
+    } catch (error) {
+      if (!mounted || generation != _poseGeneration) return;
+      debugPrint('Web pose processing failed: $error');
+      _rules?.resetTracking();
+      _clearWireframe();
+      _repReviewFrame = null;
+      _reviewFrameRequested = false;
+      if (++_consecutiveFrameErrors < 3) return;
+      _assessmentReady = false;
+      setState(
+        () => _connectionError = tr(
+          'Could not process camera frames. Please retry.',
+        ),
+      );
+    } finally {
+      _processedPoses++;
+      _poseTimeTotalMs += timer.elapsedMicroseconds / 1000;
+      _processingIntervalMs =
+          (_processingIntervalMs * .7 + timer.elapsedMilliseconds * 1.2 * .3)
+              .clamp(66, 200);
+      _processingFrame = false;
+    }
+  }
+
+  /// Everything that happens once a pose has been produced, whether by the
+  /// Android native bridge or by the web pose source.
+  Future<void> _handlePose(
+    Map<String, dynamic> pose, {
+    required int generation,
+    required double timestamp,
+  }) async {
+    final landmarks = (pose['landmarks'] as List)
+        .map((p) => Map<String, dynamic>.from(p as Map))
+        .toList();
+    final state = _rules!.update(
+      landmarks,
+      (pose['width'] as num).toDouble(),
+      (pose['height'] as num).toDouble(),
+      timestamp,
+      worldLandmarks: (pose['world_landmarks'] as List?)
+          ?.map((point) => Map<String, dynamic>.from(point as Map))
+          .toList(),
+      angleSource: pose['angle_source'] as String?,
+    );
+    _consecutiveFrameErrors = 0;
+    if (kDebugMode &&
+        const bool.fromEnvironment('POSE_DIAGNOSTICS') &&
+        _processedPoses < 1800 &&
+        [
+          kShoulderRotation,
+          kAssistedElbowFlexionV5,
+        ].contains(_rules!.rule.id)) {
+      List<List<Object?>> pack(Object? raw, {bool hands = true}) {
+        if (raw is! List) return [];
+        return [
+          for (final i
+              in hands
+                  ? [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+                  : [11, 12, 13, 14, 15, 16, 23, 24])
+            if (i < raw.length)
+              [
+                i,
+                for (final key in ['x', 'y', 'z', 'visibility'])
+                  raw[i][key] is num && (raw[i][key] as num).isFinite
+                      ? ((raw[i][key] as num).toDouble() * 10000).round() /
+                            10000
+                      : null,
+              ],
+        ];
+      }
+
+      debugPrint(
+        'POSE_IMAGE ${jsonEncode({'exercise': _rules!.rule.id, 't': timestamp, 'width': pose['width'], 'height': pose['height'], 'source': state['angle_source'], 'model': pose['pose_model'], 'mode': pose['pose_mode'], 'image': pack(pose['landmarks']), 'stage': state['state'], 'hand': state['expected_hand'], 'reps': state['rep_count'], 'form': state['form']})}',
+      );
+      debugPrint(
+        'POSE_WORLD ${jsonEncode({'exercise': _rules!.rule.id, 't': timestamp, 'world': pack(pose['world_landmarks'], hands: false)})}',
+      );
+    }
+    if (kDebugMode &&
+        _processedPoses % 30 == 0 &&
+        [
+          kShoulderRotation,
+          kAssistedElbowFlexionV5,
+        ].contains(_rules!.rule.id)) {
+      debugPrint(
+        'EXERCISE_DIAGNOSTIC ${jsonEncode({
+          'exercise': _rules!.rule.id,
+          'source': state['angle_source'] ?? pose['angle_source'] ?? 'mlkit_image',
+          'stage': state['state'],
+          'hand': state['expected_hand'],
+          'left': state['left_angle'],
+          'right': state['right_angle'],
+          'reps': state['rep_count'],
+          'support_distance_ratio': state['support_distance_ratio'],
+          'support_contact_ratio': state['support_contact_ratio'],
+          'movement_protocol': state['movement_protocol'],
+          'form': state['form'],
+          'error': state['error_type'],
+          'pose_model': pose['pose_model'],
+          'pose_mode': pose['pose_mode'],
+          'posture': state['tracking_metrics'],
+          'feedback': state['feedback'],
+          'visibility': {
+            for (final index in [11, 12, 13, 14, 15, 16, 23, 24]) '$index': landmarks.length > index ? landmarks[index]['visibility'] : null,
+          },
+        })}',
+      );
+    }
+    if (state['state'] == 'READY') {
+      _repReviewFrame = null;
+      _reviewFrameRequested = false;
+      _latestErrorFrame = null;
+    }
+    if (_assignedMode) {
+      _snapshots.observe(
+        exercise: _currentAssignedExercise(),
+        sessionId: _sessionId,
+        state: state,
+        landmarks: landmarks,
+        capture: _captureSnapshot,
+      );
+    }
+    final rep = state['completed_rep'];
+    if (!_reviewFrameRequested &&
+        (state['form'] == 'incorrect' ||
+            (rep is Map && rep['form'] == 'incorrect'))) {
+      _reviewFrameRequested = true;
+      final bytes = await _captureReviewImage();
+      if (bytes != null && generation == _poseGeneration) {
+        _repReviewFrame = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+        state['error_frame_url'] = _repReviewFrame;
+      }
+    }
+    if (rep is Map && rep['form'] == 'incorrect' && _repReviewFrame != null) {
+      rep['error_frame_url'] = _repReviewFrame;
+    }
+    if (!mounted ||
+        generation != _poseGeneration ||
+        _isExitingOrSaving ||
+        _backgroundPaused ||
+        _completed) {
+      return;
+    }
+    _handleAssessmentState(state);
   }
 
   // ============================================================
@@ -1736,6 +1925,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _clearWireframe();
     _rules?.resetTracking();
     try {
+      if (kIsWeb) _webPose?.stop();
       if (_controller?.value.isStreamingImages == true) {
         await _controller!.stopImageStream();
       }
@@ -2908,7 +3098,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       return const Center(child: CircularProgressIndicator());
     }
 
-    if (!_cameraReady || _controller == null) {
+    if (!_cameraReady || !_hasCamera) {
       return _buildErrorScreen(
         _connectionError ?? 'Camera could not be started.',
       );
@@ -2920,22 +3110,37 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       fit: StackFit.expand,
       children: [
         // Preview and skeleton share the exact same viewport and orientation.
-        CameraPreview(
-          _controller!,
-          child: IgnorePointer(
-            child: RepaintBoundary(
-              child: CustomPaint(
-                painter: PosePainter(
-                  landmarksNotifier: _landmarksNotifier,
-                  formNotifier: _formNotifier,
-                  isFrontCamera:
-                      _controller?.description.lensDirection ==
-                      CameraLensDirection.front,
+        if (kIsWeb)
+          _webPose!.preview(
+            overlay: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: PosePainter(
+                    landmarksNotifier: _landmarksNotifier,
+                    formNotifier: _formNotifier,
+                    isFrontCamera: _webPose!.isFrontCamera,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else
+          CameraPreview(
+            _controller!,
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: PosePainter(
+                    landmarksNotifier: _landmarksNotifier,
+                    formNotifier: _formNotifier,
+                    isFrontCamera:
+                        _controller?.description.lensDirection ==
+                        CameraLensDirection.front,
+                  ),
                 ),
               ),
             ),
           ),
-        ),
 
         // Top information panel.
         Positioned(top: 10, left: 10, right: 10, child: _buildTopPanel()),
@@ -3704,8 +3909,20 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _formNotifier.dispose();
 
     _poseGeneration++;
-    if (_safetyAccepted) unawaited(_poseService.keepScreenOn(false));
-    _poseService.dispose();
+    if (kIsWeb) {
+      final web = _webPose;
+      _webPose = null;
+      if (web != null) {
+        web.stop();
+        if (_safetyAccepted) unawaited(web.keepScreenOn(false));
+        web.dispose();
+      }
+      _pendingWebPose?.dispose();
+      _pendingWebPose = null;
+    } else {
+      if (_safetyAccepted) unawaited(_poseService.keepScreenOn(false));
+      _poseService.dispose();
+    }
 
     try {
       if (_controller != null && _controller!.value.isStreamingImages) {
