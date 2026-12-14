@@ -127,9 +127,28 @@ function ensureView() {
   video.style.cssText =
     'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;';
   root.appendChild(video);
+  // Browsers pause a <video> whenever it is detached from the document, and
+  // Flutter detaches this element while it moves it into its platform view
+  // (often after start()). Without this the preview stays blank and no frames
+  // are analysed.
+  video.addEventListener('pause', () => keepPlaying(video));
   s.root = root;
   s.video = video;
   return root;
+}
+
+// Restarts a camera video that paused while the camera is still in use, once
+// it is back in the document. Gives up after ~10 s or when torn down.
+function keepPlaying(video, tries = 0) {
+  if (s.disposed || video !== s.video || !s.stream || !video.paused) return;
+  if (tries > 100) return;
+  if (video.isConnected && document.visibilityState === 'visible') {
+    try {
+      const p = video.play();
+      if (p && p.catch) p.catch(() => { /* retried below */ });
+    } catch (_) { /* retried below */ }
+  }
+  setTimeout(() => keepPlaying(video, tries + 1), 100);
 }
 
 function resolveBase(assetBase) {
