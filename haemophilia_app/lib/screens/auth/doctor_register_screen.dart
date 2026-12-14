@@ -564,6 +564,9 @@ class _DoctorRegisterScreenState extends State<DoctorRegisterScreen> {
         TextField(
           controller: _emailController,
           keyboardType: TextInputType.emailAddress,
+          autocorrect: false,
+          enableSuggestions: false,
+          autofillHints: const [AutofillHints.email],
           decoration: InputDecoration(
             labelText: tr('Email Address'),
             hintText: 'doctor@somaiya.edu',
@@ -644,6 +647,9 @@ class _DoctorRegisterScreenState extends State<DoctorRegisterScreen> {
         TextField(
           controller: _passwordController,
           obscureText: _obscurePassword,
+          autocorrect: false,
+          enableSuggestions: false,
+          autofillHints: const [AutofillHints.newPassword],
           decoration: InputDecoration(
             labelText: tr('Password'),
             helperText: tr(passwordRequirementsHint),
@@ -664,6 +670,9 @@ class _DoctorRegisterScreenState extends State<DoctorRegisterScreen> {
         TextField(
           controller: _confirmPasswordController,
           obscureText: _obscureConfirm,
+          autocorrect: false,
+          enableSuggestions: false,
+          autofillHints: const [AutofillHints.newPassword],
           decoration: InputDecoration(
             labelText: tr('Confirm Password'),
             prefixIcon: const Icon(Icons.lock_clock_outlined),
