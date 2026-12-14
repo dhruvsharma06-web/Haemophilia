@@ -294,6 +294,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       TextField(
                         controller: _emailController,
                         keyboardType: TextInputType.emailAddress,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        autofillHints: const [AutofillHints.email],
                         textInputAction: TextInputAction.next,
                         decoration: InputDecoration(
                           labelText: tr('Email Address'),
@@ -363,6 +366,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       TextField(
                         controller: _passwordController,
                         obscureText: _obscurePassword,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        autofillHints: const [AutofillHints.newPassword],
                         decoration: InputDecoration(
                           labelText: tr('Password'),
                           helperText: tr(passwordRequirementsHint),
@@ -387,6 +393,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       TextField(
                         controller: _confirmPasswordController,
                         obscureText: _obscureConfirm,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        autofillHints: const [AutofillHints.newPassword],
                         onSubmitted: (_) {
                           if (!_loading) _register();
                         },

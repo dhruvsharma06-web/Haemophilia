@@ -116,6 +116,9 @@ class _LoginScreenState extends State<LoginScreen> {
                   TextField(
                     controller: emailController,
                     keyboardType: TextInputType.emailAddress,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    autofillHints: const [AutofillHints.email],
                     decoration: InputDecoration(
                       labelText: tr('Email Address'),
                       prefixIcon: const Icon(Icons.email_outlined),
@@ -294,6 +297,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           TextField(
                             controller: _emailController,
                             keyboardType: TextInputType.emailAddress,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            autofillHints: const [AutofillHints.email],
                             textInputAction: TextInputAction.next,
                             decoration: InputDecoration(
                               labelText: tr('Email Address'),
@@ -308,6 +314,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           TextField(
                             controller: _passwordController,
                             obscureText: _obscurePassword,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            autofillHints: const [AutofillHints.password],
                             onSubmitted: (_) {
                               if (!_loading) _login();
                             },
