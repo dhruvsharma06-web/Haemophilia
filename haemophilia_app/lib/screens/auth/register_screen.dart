@@ -151,8 +151,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     } catch (e) {
       if (mounted) {
         _showError(
-          e.toString().contains('plugin') || e.toString().contains('channel')
-              ? tr('Google Sign-In is not available on this device.')
+          e is StateError
+              ? tr(e.message.toString())
               : e.toString().replaceFirst('Exception: ', ''),
         );
       }
@@ -294,6 +294,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       TextField(
                         controller: _emailController,
                         keyboardType: TextInputType.emailAddress,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        autofillHints: const [AutofillHints.email],
                         textInputAction: TextInputAction.next,
                         decoration: InputDecoration(
                           labelText: tr('Email Address'),
@@ -363,6 +366,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       TextField(
                         controller: _passwordController,
                         obscureText: _obscurePassword,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        autofillHints: const [AutofillHints.newPassword],
                         decoration: InputDecoration(
                           labelText: tr('Password'),
                           helperText: tr(passwordRequirementsHint),
@@ -387,6 +393,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       TextField(
                         controller: _confirmPasswordController,
                         obscureText: _obscureConfirm,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        autofillHints: const [AutofillHints.newPassword],
                         onSubmitted: (_) {
                           if (!_loading) _register();
                         },

@@ -2,6 +2,7 @@ import '../services/local_test_config.dart';
 import 'feedback_translations.dart';
 import 'lower_body_translations.dart';
 import 'on_device_translations.dart';
+import 'exercise_feedback_translation.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
@@ -88,12 +89,16 @@ String tr(String key, [BuildContext? context]) {
   }
   if (!AppLocaleService.isHindi) return key;
   if (onDeviceHindi.containsKey(key.trim())) return onDeviceHindi[key.trim()]!;
-  if (lowerBodyHindi.containsKey(key.trim())) return lowerBodyHindi[key.trim()]!;
+  if (lowerBodyHindi.containsKey(key.trim())) {
+    return lowerBodyHindi[key.trim()]!;
+  }
   if (feedbackHindi.containsKey(key.trim())) return feedbackHindi[key.trim()]!;
   if (_hindiTranslations.containsKey(key)) {
     return _hindiTranslations[key]!;
   }
   final trimmed = key.trim();
+  final exerciseFeedback = hindiExerciseFeedback(trimmed);
+  if (exerciseFeedback != null) return exerciseFeedback;
   if (_hindiTranslations.containsKey(trimmed)) {
     return _hindiTranslations[trimmed]!;
   }
@@ -297,14 +302,17 @@ const Map<String, String> _hindiTranslations = {
   'Hip Flexors / Quads': 'कूल्हे / जांघ की मांसपेशियां',
   'Knee / VMO': 'घुटना / जांघ की अंदरूनी मांसपेशी',
   'Lower Body / Hips / Knees': 'निचला शरीर / कूल्हे / घुटने',
-  'Supine knee flexion and extension sliding the heel along the surface to restore knee range of motion.': 'लेटकर एड़ी को सतह पर खिसकाते हुए घुटना मोड़ें और सीधा करें।',
+  'Supine knee flexion and extension sliding the heel along the surface to restore knee range of motion.':
+      'लेटकर एड़ी को सतह पर खिसकाते हुए घुटना मोड़ें और सीधा करें।',
   'Controlled shallow squat with knee angle, heel position, and visible knee alignment feedback.': 'हल्का स्क्वाट करते समय घुटने के कोण, एड़ी की स्थिति और घुटनों की दिखाई देने वाली दिशा पर प्रतिक्रिया पाएं।',
   'Seated knee extension with knee angle and visible torso movement feedback.': 'बैठकर घुटना सीधा करते समय घुटने के कोण और धड़ की दिखाई देने वाली गतिविधि पर प्रतिक्रिया पाएं।',
   'Straight leg elevation with hip angle and lifting-knee position feedback.': 'सीधा पैर उठाते समय कूल्हे के कोण और उठाए गए घुटने की स्थिति पर प्रतिक्रिया पाएं।',
-  'Supine knee extension over a bolster to isolate terminal vastus medialis obliquus extension.': 'लेटकर घुटने के नीचे सहारा रखकर घुटना सीधा करें।',
+  'Supine knee extension over a bolster to isolate terminal vastus medialis obliquus extension.':
+      'लेटकर घुटने के नीचे सहारा रखकर घुटना सीधा करें।',
   'Squat with knee angle, visible knee alignment, torso movement, and heel position feedback.': 'स्क्वाट करते समय घुटने के कोण, घुटनों की दिखाई देने वाली दिशा, धड़ की गतिविधि और एड़ी की स्थिति पर प्रतिक्रिया पाएं।',
   'Show your shoulder, hip, knee and ankle clearly, then return to the starting position.': 'कंधा, कूल्हा, घुटना और टखना कैमरे में स्पष्ट दिखाएं, फिर शुरुआती स्थिति में लौटें।',
-  'Movement timed out. Return to your starting position.': 'गतिविधि का समय समाप्त हुआ। शुरुआती स्थिति में लौटें।',
+  'Movement timed out. Return to your starting position.':
+      'गतिविधि का समय समाप्त हुआ। शुरुआती स्थिति में लौटें।',
   'Mark all as read': 'सभी सूचनाएँ पढ़ी हुई करें',
   'Available for 1 hour from the scheduled start time.':
       'सत्र के निर्धारित समय से 1 घंटे तक उपलब्ध।',
@@ -716,6 +724,12 @@ const Map<String, String> _hindiTranslations = {
   'Doctor account created. Share the login credentials securely with the doctor.':
       'डॉक्टर का खाता बन गया। लॉगिन जानकारी सुरक्षित तरीके से डॉक्टर को दें।',
   'Initial password': 'शुरुआती पासवर्ड',
+  'Administrator access required.': 'व्यवस्थापक की अनुमति ज़रूरी है।',
+  'Finish saving the previous doctor account before creating another.':
+      'नया खाता बनाने से पहले पिछले डॉक्टर का खाता सहेजें।',
+  'Could not confirm the doctor account. Please check the initial password.':
+      'डॉक्टर के खाते की पुष्टि नहीं हो सकी। शुरुआती पासवर्ड जाँचें।',
+  'The login was created, but the profile save could not be confirmed. Keep this form open and retry with the same email and password.': 'लॉगिन बन गया है, लेकिन प्रोफ़ाइल सहेजे जाने की पुष्टि नहीं हुई। फ़ॉर्म खुला रखें और उसी ईमेल और पासवर्ड से दोबारा कोशिश करें।',
   'Registration number': 'पंजीकरण संख्या',
   'Hospital / clinic': 'अस्पताल / क्लिनिक',
   'Create doctor account': 'डॉक्टर का खाता बनाएँ',
@@ -981,6 +995,7 @@ const Map<String, String> _hindiTranslations = {
   // Admin Dashboard
   'Admin Dashboard': 'एडमिन डैशबोर्ड',
   'Total Users': 'कुल उपयोगकर्ता',
+  'Doctors are counted after approval. Total Users includes all active accounts, including admins and pending doctors.': 'डॉक्टरों की गिनती मंज़ूरी के बाद होती है। कुल उपयोगकर्ताओं में सभी सक्रिय खाते शामिल हैं, जिनमें व्यवस्थापक और मंज़ूरी की प्रतीक्षा कर रहे डॉक्टर भी हैं।',
   'Doctors': 'डॉक्टर',
   'Patients': 'मरीज़',
   'Manage Users': 'उपयोगकर्ता प्रबंधित करें',
@@ -1194,6 +1209,14 @@ const Map<String, String> _hindiTranslations = {
   'Session expired': 'सत्र समाप्त हो गया',
   'Session cancelled': 'सत्र रद्द कर दिया गया',
   'Expired sessions': 'समाप्त सत्र',
+  'Missed sessions': 'छूटे हुए सत्र',
+  'Incomplete sessions': 'अधूरे सत्र',
+  'Missed': 'छूटा हुआ',
+  'Incomplete': 'अधूरा',
+  'Start by': 'इस समय तक शुरू करें',
+  'Finish by': 'इस समय तक पूरा करें',
+  'Patients can start within 24 hours or before the next scheduled session opens. They have 1 hour to finish after starting.': 'रोगी 24 घंटे के भीतर या अगला निर्धारित सत्र शुरू होने से पहले सत्र शुरू कर सकते हैं। शुरू करने के बाद सत्र पूरा करने के लिए 1 घंटा मिलता है।',
+  'The session deadline has passed. Your recorded progress remains in history.': 'सत्र की समय सीमा समाप्त हो गई है। दर्ज की गई प्रगति इतिहास में उपलब्ध है।',
   'Cancelled sessions': 'रद्द किए गए सत्र',
   'Previous sessions': 'पिछले सत्र',
   'Cancel this session?': 'यह सत्र रद्द करें?',

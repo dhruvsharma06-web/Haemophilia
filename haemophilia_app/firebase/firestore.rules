@@ -23,10 +23,47 @@ service cloud.firestore {
     function deadline(data) {
       let start = data.get('scheduledAt', data.get('createdAt', data.get('startedAt', null)));
       let stored = data.get('expiresAt', null);
-      return start == null ? stored : (stored == null || stored > start + duration.value(1, 'h') ? start + duration.value(1, 'h') : stored);
+      let flexible = data.get('sessionPolicy', 1) == 2;
+      let started = data.get('startedAt', null);
+      let limit = (start == null ? request.time : start) + duration.value(flexible ? 24 : 1, 'h');
+      return flexible && started != null ? started + duration.value(1, 'h')
+        : (start == null || (stored != null && stored < limit) ? stored : limit);
     }
     function unfinished(data) { return data.status in ['assigned', 'active', 'in_progress', 'paused']; }
-    function expired(data) { return deadline(data) == null || deadline(data) <= request.time; }
+    function publishedSchedule(schedule) {
+      return schedule.status in ['activated', 'completed', 'expired', 'missed'] ||
+        (schedule.status == 'scheduled' &&
+          (!schedule.get('managedSeries', false) ||
+            get(/databases/$(database)/documents/exerciseScheduleSeries/$(schedule.seriesId)).data.status == 'ready'));
+    }
+    function validSuccessor(data, id, mustBeDue) {
+      let next = get(/databases/$(database)/documents/exerciseSchedules/$(id)).data;
+      return data.get('sessionPolicy', 1) == 2 && data.get('startedAt', null) == null
+        && next != null && next.patientId == data.patientId && next.doctorId == data.doctorId
+        && next.scheduledAt > data.scheduledAt
+        && (!mustBeDue || next.scheduledAt <= request.time) && publishedSchedule(next);
+    }
+    function superseded(data, id) {
+      return id is string && validSuccessor(data, id, true);
+    }
+    function expired(data) {
+      let cutoff = deadline(data);
+      return cutoff == null || cutoff <= request.time
+        || superseded(data, data.get('nextScheduleId', null));
+    }
+    function terminalExpiry(data, terminal) {
+      let successor = terminal.get('supersededByScheduleId', null);
+      return successor == null ? expired(data) : superseded(data, successor);
+    }
+    function assignmentStartValid(data, updated) {
+      let started = data.get('startedAt', null);
+      let newStart = updated.get('startedAt', null);
+      return data.get('sessionPolicy', 1) != 2 ? started == newStart
+        : (started != null ? newStart == started
+          : (updated.status == 'in_progress' && newStart == request.time
+            && updated.sessionId is string
+            && getAfter(/databases/$(database)/documents/assessmentSessions/$(updated.sessionId)).data.startedAt == request.time));
+    }
     function dueScheduleActivation(uid) {
       let id = request.resource.data.sourceScheduleId;
       let schedule = get(/databases/$(database)/documents/exerciseSchedules/$(id)).data;
@@ -40,7 +77,11 @@ service cloud.firestore {
         && profile(schedule.doctorId).get('accountActive', true)
         && (schedule.get('managedSeries', false) == false ||
           get(/databases/$(database)/documents/exerciseScheduleSeries/$(schedule.seriesId)).data.status == 'ready')
-        && request.resource.data.keys().hasOnly(['patientId', 'doctorId', 'sourceScheduleId', 'scheduleId', 'sessionName', 'exercises', 'exerciseProgress', 'scheduledAt', 'expiresAt', 'status', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['patientId', 'doctorId', 'sourceScheduleId', 'scheduleId', 'sessionName', 'exercises', 'exerciseProgress', 'scheduledAt', 'expiresAt', 'sessionPolicy', 'nextScheduleId', 'status', 'createdAt', 'updatedAt'])
+        && request.resource.data.get('sessionPolicy', 1) == schedule.get('sessionPolicy', 1)
+        && (request.resource.data.get('nextScheduleId', null) == null
+          || (validSuccessor(schedule, request.resource.data.nextScheduleId, false)
+            && !superseded(schedule, request.resource.data.nextScheduleId)))
         && request.resource.data.get('scheduleId', id) == id
         && request.resource.data.patientId == uid && request.resource.data.doctorId == schedule.doctorId
         && request.resource.data.sessionName == schedule.sessionName
@@ -69,7 +110,7 @@ service cloud.firestore {
         || (active() && resource.data.role == 'doctor' && profile(request.auth.uid).get('doctorId', '') == uid);
       allow list: if isAdmin() || (isDoctor() && resource.data.role == 'patient' && resource.data.doctorId == request.auth.uid)
         || (active() && profile(request.auth.uid).role == 'patient' && profile(request.auth.uid).get('doctorId', '') == uid);
-      allow update: if isAdmin() || (isSelf(uid) && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+      allow update: if (isAdmin() && (request.resource.data.role == resource.data.role || (resource.data.role in ['doctor', 'pending_doctor'] && request.resource.data.role in ['doctor', 'pending_doctor']))) || (isSelf(uid) && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
         'role', 'doctorId', 'uid', 'email', 'isApproved', 'accountActive', 'status', 'approvedBy', 'approvalUpdatedAt', 'rejectionReason', 'removedAt',
         'registrationNumber', 'regulatoryCouncil', 'createdBy'
       ]) && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['patientId']) || request.resource.data.patientId == 'SHP-' + uid.upper())
@@ -144,21 +185,25 @@ service cloud.firestore {
     match /exerciseAssignments/{uid} {
       allow get: if isSelf(uid) || isAdmin() || isAssignedDoctor(uid);
       allow list: if isAdmin() || (isDoctor() && resource.data.doctorId == request.auth.uid);
-      allow create: if isAdmin() || dueScheduleActivation(uid) || (isAssignedDoctor(uid) && request.resource.data.doctorId == request.auth.uid && request.resource.data.patientId == uid);
-      allow update: if isAdmin() || (dueScheduleActivation(uid) && (!unfinished(resource.data) || expired(resource.data)))
+      allow create: if isAdmin() || (request.resource.data.get('sourceScheduleId', null) != null && dueScheduleActivation(uid))
+        || (isAssignedDoctor(uid) && request.resource.data.doctorId == request.auth.uid && request.resource.data.patientId == uid);
+      allow update: if isAdmin() || (request.resource.data.status == 'assigned' && !unfinished(resource.data)
+          && request.resource.data.get('sourceScheduleId', null) != null && dueScheduleActivation(uid))
         || (isAssignedDoctor(uid) && request.resource.data.doctorId == request.auth.uid && request.resource.data.patientId == uid)
-        || (isSelf(uid) && unfinished(resource.data) && expired(resource.data)
-          && request.resource.data.status == 'expired' && request.resource.data.updatedAt == request.time
+        || (isSelf(uid) && request.resource.data.status == 'expired' && unfinished(resource.data)
+          && request.resource.data.updatedAt == request.time
           && request.resource.data.expiredAt == request.time
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'expiredAt', 'updatedAt']))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'expiredAt', 'updatedAt', 'supersededByScheduleId'])
+          && terminalExpiry(resource.data, request.resource.data))
         || (isSelf(uid) && consent() && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'sessionId', 'currentExerciseIndex', 'currentExercise', 'completedCorrectReps', 'totalCompletedReps',
+          'status', 'sessionId', 'startedAt', 'currentExerciseIndex', 'currentExercise', 'completedCorrectReps', 'totalCompletedReps',
           'progressPercentage', 'exerciseProgress', 'lastUpdatedAt', 'completedAt', 'discardedAt', 'updatedAt'
         ]) && request.resource.data.status in ['in_progress', 'completed', 'paused', 'cancelled', 'discarded', 'abandoned']
           && resource.data.status in ['assigned', 'active', 'in_progress', 'paused']
           && (resource.data.get('sessionId', null) in [null, '']
             || request.resource.data.get('sessionId', null) == resource.data.sessionId)
           && (resource.data.get('scheduledAt', null) == null || resource.data.scheduledAt <= request.time)
+          && assignmentStartValid(resource.data, request.resource.data)
           && !expired(resource.data));
       allow delete: if isAdmin();
       match /archive/{id} {
@@ -169,11 +214,11 @@ service cloud.firestore {
           && request.resource.data.archiveId == id && request.resource.data.archivedAt == request.time
           && request.resource.data.status in ['expired', 'cancelled']
           && request.resource.data.diff(get(/databases/$(database)/documents/exerciseAssignments/$(uid)).data)
-            .affectedKeys().hasOnly(['patientId', 'status', 'expiredAt', 'cancelledAt', 'cancelledBy', 'archiveId', 'archivedAt', 'updatedAt'])
+            .affectedKeys().hasOnly(['patientId', 'status', 'expiredAt', 'cancelledAt', 'cancelledBy', 'archiveId', 'archivedAt', 'updatedAt', 'supersededByScheduleId'])
           && getAfter(/databases/$(database)/documents/exerciseAssignments/$(uid)).data.status == request.resource.data.status
           && getAfter(/databases/$(database)/documents/exerciseAssignments/$(uid)).data.updatedAt == request.time
           && (isAdmin() || isAssignedDoctor(uid) || (request.resource.data.status == 'expired'
-              && expired(get(/databases/$(database)/documents/exerciseAssignments/$(uid)).data)));
+              && terminalExpiry(get(/databases/$(database)/documents/exerciseAssignments/$(uid)).data, request.resource.data)));
         allow update, delete: if isAdmin();
       }
     }
@@ -214,6 +259,18 @@ service cloud.firestore {
         && expired(resource.data) && request.resource.data.status == 'expired'
         && request.resource.data.updatedAt == request.time
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow update: if isSelf(resource.data.patientId) && resource.data.status == 'scheduled'
+        && resource.data.get('sessionPolicy', 1) == 2 && publishedSchedule(resource.data)
+        && request.resource.data.status == 'missed' && request.resource.data.updatedAt == request.time
+        && terminalExpiry(resource.data, request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'supersededByScheduleId']);
+      allow update: if (isSelf(resource.data.patientId) || isAssignedDoctor(resource.data.patientId))
+        && resource.data.status == 'activated'
+        && request.resource.data.status == 'expired' && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && getAfter(/databases/$(database)/documents/exerciseAssignments/$(resource.data.patientId)).data.get('scheduleId', '') == id
+        && getAfter(/databases/$(database)/documents/exerciseAssignments/$(resource.data.patientId)).data.status == 'expired'
+        && getAfter(/databases/$(database)/documents/exerciseAssignments/$(resource.data.patientId)).data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
     match /assessmentSessions/{id} {
@@ -276,7 +333,7 @@ service cloud.firestore {
       function ticketChange() { return request.resource.data.diff(resource.data).affectedKeys(); }
       function validStatusChange() {
         return request.resource.data.status in ['open', 'resolved']
-          && (!ticketChange().hasAny(['resolvedBy']) || request.resource.data.resolvedBy == request.auth.uid);
+          && (!ticketChange().hasAny(['resolvedBy']) || request.resource.data.get('resolvedBy', '') == request.auth.uid);
       }
       allow read: if isAdmin() || isSelf(resource.data.userId);
       allow create: if active() && request.resource.data.userId == request.auth.uid && request.resource.data.status == 'open'

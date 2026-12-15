@@ -37,12 +37,105 @@ class ServerEmulatorTests(unittest.TestCase):
         notices=list(self.patient_ref.collection('notifications').stream())
         self.assertEqual(len(notices),1)
         self.assertIn('सत्र',notices[0].to_dict()['title'])
+        notice = notices[0]
+        event = SimpleNamespace(data=notice, params={'userId': self.patient, 'notificationId': notice.id})
+        result = SimpleNamespace(responses=[SimpleNamespace(success=True)])
+        with patch.object(main.messaging, 'send_each_for_multicast', return_value=result) as sender:
+            unwrap(main.dispatch_notification)(event)
+            sender.assert_called_once()
+            self.assertEqual(sender.call_args.args[0].data['type'], 'session_assigned')
+
+    def test_flexible_session_handoff_waits_for_started_recording(self):
+        start = self.now - timedelta(hours=4)
+        self.schedule.update({'sessionPolicy': 2, 'scheduledAt': start,
+                              'expiresAt': start + timedelta(hours=24)})
+        next_schedule = self.db.collection('exerciseSchedules').document(self.suffix + '_next')
+        next_start = self.now + timedelta(minutes=5)
+        next_schedule.set({**self.schedule.get().to_dict(), 'scheduledAt': next_start,
+                           'expiresAt': next_start + timedelta(hours=24)})
+        main._activate(self.db.transaction(), self.schedule, self.now)
+        self.assertEqual(self.assignment.get().to_dict()['nextScheduleId'], next_schedule.id)
+        self.assignment.update({'status': 'paused', 'startedAt': self.now, 'totalCompletedReps': 2})
+        main._expire_assignment(self.db.transaction(), self.assignment, next_start)
+        main._activate(self.db.transaction(), next_schedule, next_start)
+        self.assertEqual(self.assignment.get().to_dict()['status'], 'paused')
+        self.assertEqual(next_schedule.get().to_dict()['status'], 'scheduled')
+
+        finish = self.now + timedelta(hours=1)
+        main._expire_assignment(self.db.transaction(), self.assignment, finish)
+        main._activate(self.db.transaction(), next_schedule, finish)
+        self.assertEqual(self.assignment.get().to_dict()['scheduleId'], next_schedule.id)
+        archive = self.assignment.collection('archive').document(self.schedule.id).get().to_dict()
+        self.assertEqual(archive['status'], 'expired')
+        self.assertEqual(archive['totalCompletedReps'], 2)
+
+    def test_chat_push_routes_in_both_directions(self):
+        doctor_ref = self.db.collection('users').document(self.doctor)
+        doctor_ref.update({'fcmTokens': ['doctor-token']})
+        result = SimpleNamespace(responses=[SimpleNamespace(success=True)])
+        for recipient, sender, token in (
+            (self.patient_ref, self.doctor, 'test-token'),
+            (doctor_ref, self.patient, 'doctor-token'),
+        ):
+            notice = recipient.collection('notifications').document('chat-demo')
+            notice.set({'senderId': sender, 'read': False, 'data': {
+                'type': 'new_message', 'patientId': self.patient, 'doctorId': self.doctor,
+            }})
+            event = SimpleNamespace(data=notice.get(), params={'userId': recipient.id, 'notificationId': notice.id})
+            with patch.object(main.messaging, 'send_each_for_multicast', return_value=result) as transport:
+                unwrap(main.dispatch_notification)(event)
+                transport.assert_called_once()
+                payload = transport.call_args.args[0]
+                self.assertEqual(payload.tokens, [token])
+                self.assertEqual(payload.data['recipientId'], recipient.id)
+                self.assertEqual(payload.notification.title, main.notification_copy('new_message', 'hi' if recipient.id == self.patient else 'en')[0])
 
     def test_active_assignment_is_not_overwritten(self):
         self.assignment.set({'status':'paused','sessionId':'existing','scheduledAt':self.now,'totalCompletedReps':7})
         main._activate(self.db.transaction(),self.schedule,self.now)
         self.assertEqual(self.assignment.get().to_dict()['totalCompletedReps'],7)
         self.assertEqual(self.schedule.get().to_dict()['status'],'scheduled')
+
+    def test_expiry_reminder_sends_once_with_assignment_deadline(self):
+        self.assignment.set({
+            'patientId': self.patient, 'doctorId': self.doctor,
+            'assignmentId': 'warning-demo', 'status': 'paused',
+            'scheduledAt': self.now - timedelta(minutes=45),
+            'expiresAt': self.now + timedelta(hours=2),
+        })
+        main._expire_assignment(self.db.transaction(), self.assignment, self.now - timedelta(seconds=1))
+        notices = self.patient_ref.collection('notifications')
+        self.assertEqual(list(notices.stream()), [])
+        main._expire_assignment(self.db.transaction(), self.assignment, self.now)
+        main._expire_assignment(self.db.transaction(), self.assignment, self.now)
+        saved = list(notices.stream())
+        self.assertEqual(len(saved), 1)
+        notice = saved[0]
+        self.assertEqual(notice.to_dict()['data']['type'], 'session_expiring')
+        self.assertEqual(notice.to_dict()['data']['assignmentKey'], 'warning-demo')
+        event = SimpleNamespace(data=notice, params={'userId': self.patient, 'notificationId': notice.id})
+        result = SimpleNamespace(responses=[SimpleNamespace(success=True)])
+        with patch.object(main.messaging, 'send_each_for_multicast', return_value=result) as sender:
+            unwrap(main.dispatch_notification)(event)
+            sender.assert_called_once()
+            push = sender.call_args.args[0]
+            self.assertEqual(push.android.notification.sound, 'default')
+            self.assertTrue(timedelta(minutes=14) <= push.android.ttl <= timedelta(minutes=15))
+
+    def test_expiry_reminder_is_suppressed_if_session_finishes(self):
+        self.assignment.set({
+            'patientId': self.patient, 'doctorId': self.doctor,
+            'assignmentId': 'done-demo', 'status': 'in_progress',
+            'scheduledAt': self.now - timedelta(minutes=46),
+        })
+        main._expire_assignment(self.db.transaction(), self.assignment, self.now)
+        notice, = self.patient_ref.collection('notifications').stream()
+        self.assignment.update({'status': 'completed'})
+        event = SimpleNamespace(data=notice, params={'userId': self.patient, 'notificationId': notice.id})
+        with patch.object(main.messaging, 'send_each_for_multicast') as sender:
+            unwrap(main.dispatch_notification)(event)
+            sender.assert_not_called()
+        self.assertEqual(notice.reference.get().to_dict()['pushStatus'], 'obsolete')
 
     def test_expiration_archives_once_and_preserves_recording_before_next_activation(self):
         session = self.db.collection('assessmentSessions').document(self.patient + '_old')
@@ -111,8 +204,8 @@ class ServerEmulatorTests(unittest.TestCase):
 
     def test_admin_doctor_creation_is_idempotent_and_stores_no_password(self):
         self.patient_ref.update({'role':'admin'})
-        data={'name':'Doctor Example','email':'doctor@example.com','phoneNumber':'9876543210','registrationNumber':'REG-123','qualification':'MPT','specialization':'Physiotherapy','hospital':'Example hospital','password':'example-only-password-123','requestId':self.suffix}
-        request=SimpleNamespace(auth=SimpleNamespace(uid=self.patient),data=data)
+        data={'name':'Doctor Example','email':'doctor@example.com','phoneNumber':'9876543210','registrationNumber':'REG-123','qualification':'MPT','specialization':'Physiotherapy','hospital':'Example hospital','password':'River!Cloud72#Quartz','requestId':self.suffix}
+        request=SimpleNamespace(auth=SimpleNamespace(uid=self.patient,token={'auth_time':int(self.now.timestamp())}),data=data)
         with patch.object(main.auth,'create_user') as create:
             first=unwrap(main.create_doctor_account)(request)
             second=unwrap(main.create_doctor_account)(request)

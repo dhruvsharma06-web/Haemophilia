@@ -1,4 +1,6 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../utils/account_validation.dart';
@@ -31,7 +33,9 @@ class AuthService {
       'Your account was signed in on another device, so this device was signed out. Sign in again to continue here.';
   FirebaseAuth get _auth => LocalTestConfig.auth;
   FirebaseFirestore get _firestore => LocalTestConfig.database;
-  final GoogleSignIn _googleSignIn = GoogleSignIn();
+  // The email-only admin portal does not configure a Google OAuth client.
+  static GoogleSignIn? _googleClient;
+  GoogleSignIn get _googleSignIn => _googleClient ??= GoogleSignIn();
 
   /// Institutional email domain requirement (e.g. '@somaiya.edu').
   /// Kept null to prevent breaking existing Firebase authentication.
@@ -160,7 +164,9 @@ class AuthService {
     required String hospital,
     required String yearsExperience,
     String? registrationCertName,
+    Uint8List? registrationCertBytes,
     String? professionalIdName,
+    Uint8List? professionalIdBytes,
     bool consentAccepted = false,
     bool researchConsent = false,
   }) async {
@@ -234,7 +240,43 @@ class AuthService {
     }
 
     await claimDeviceSession(user);
+    try {
+      await uploadDoctorDocuments(user.uid, {
+        'registrationCert': (registrationCertName, registrationCertBytes),
+        'professionalId': (professionalIdName, professionalIdBytes),
+      });
+    } catch (error) {
+      debugPrint('Document upload needs retry: $error');
+    }
     return userModel;
+  }
+
+  Future<void> uploadDoctorDocuments(
+    String uid,
+    Map<String, (String?, Uint8List?)> documents,
+  ) async {
+    for (final entry in documents.entries) {
+      final (name, bytes) = entry.value;
+      if (name == null || bytes == null) continue;
+      if (bytes.length >= 10 * 1024 * 1024) {
+        throw StateError('Documents must be smaller than 10 MB.');
+      }
+      final extension = name.split('.').last.toLowerCase();
+      final contentType = switch (extension) {
+        'pdf' => 'application/pdf',
+        'png' => 'image/png',
+        'jpg' || 'jpeg' => 'image/jpeg',
+        _ => throw StateError('Select a PDF, JPG or PNG document.'),
+      };
+      final path = 'doctor_documents/$uid/${entry.key}.$extension';
+      await LocalTestConfig.storage
+          .ref(path)
+          .putData(bytes, SettableMetadata(contentType: contentType));
+      await _firestore.collection('users').doc(uid).update({
+        '${entry.key}Path': path,
+        '${entry.key}Name': name,
+      });
+    }
   }
 
   // ==========================================================
@@ -250,16 +292,63 @@ class AuthService {
     googleValidation.value = true;
     try {
       return await _signInWithGoogle();
+    } on PlatformException catch (e) {
+      await _clearGoogleSignIn();
+      if (e.code == 'network_error') {
+        throw FirebaseAuthException(code: 'network-request-failed');
+      }
+      throw StateError('Google Sign-In is not available on this device.');
     } catch (_) {
-      await _auth.signOut();
-      await _googleSignIn.signOut();
+      await _clearGoogleSignIn();
       rethrow;
     } finally {
       googleValidation.value = false;
     }
   }
 
+  Future<void> _clearGoogleSignIn() async {
+    try {
+      await _auth.signOut();
+    } catch (e) {
+      debugPrint('Could not clear Firebase sign-in.');
+    }
+    // The google_sign_in plugin needs a web client id, so web never uses it.
+    if (kIsWeb) return;
+    try {
+      await _googleSignIn.signOut();
+    } catch (e) {
+      debugPrint('Could not clear Google sign-in.');
+    }
+  }
+
+  /// Web: Firebase's own popup (no google_sign_in client id needed).
+  /// Returns null when the user closes or supersedes the popup.
+  Future<UserModel?> _signInWithGooglePopup() async {
+    final provider = GoogleAuthProvider()
+      ..addScope('email')
+      ..setCustomParameters({'prompt': 'select_account'});
+    final UserCredential userCredential;
+    try {
+      userCredential = await _auth.signInWithPopup(provider);
+    } on FirebaseAuthException catch (e) {
+      switch (e.code) {
+        case 'popup-closed-by-user':
+        case 'cancelled-popup-request':
+          return null;
+        case 'popup-blocked':
+          throw StateError('Allow pop-ups for this site, then try again.');
+      }
+      rethrow;
+    }
+    final email =
+        userCredential.user?.email ??
+        userCredential.additionalUserInfo?.profile?['email']?.toString() ??
+        '';
+    return _completeGoogleSignIn(userCredential, email);
+  }
+
   Future<UserModel?> _signInWithGoogle() async {
+    if (kIsWeb) return _signInWithGooglePopup();
     final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
     if (googleUser == null) {
       // User canceled the sign-in prompt
@@ -276,6 +365,14 @@ class AuthService {
     final UserCredential userCredential = await _auth.signInWithCredential(
       credential,
     );
+    return _completeGoogleSignIn(userCredential, googleUser.email);
+  }
+
+  /// Profile checks shared by the mobile and web Google sign-in paths.
+  Future<UserModel?> _completeGoogleSignIn(
+    UserCredential userCredential,
+    String googleEmail,
+  ) async {
     final user = userCredential.user;
     if (user == null) {
       throw Exception('Google sign-in was not completed.');
@@ -286,14 +383,15 @@ class AuthService {
     if (!doc.exists ||
         data == null ||
         data['role'] != 'patient' ||
+        googleEmail.trim().isEmpty ||
         data['email']?.toString().trim().toLowerCase() !=
-            googleUser.email.toLowerCase() ||
+            googleEmail.toLowerCase() ||
         data['accountActive'] == false) {
       if (userCredential.additionalUserInfo?.isNewUser == true) {
         await user.delete();
       }
       await _auth.signOut();
-      await _googleSignIn.signOut();
+      if (!kIsWeb) await _googleSignIn.signOut();
       throw StateError(
         'Register a patient account with this email before using Google sign-in.',
       );
@@ -427,7 +525,9 @@ class AuthService {
       }
     }
     try {
-      await _googleSignIn.signOut();
+      // Web signs in through the Firebase popup; google_sign_in is not used
+      // there (it needs a client id), so Firebase sign-out below is enough.
+      if (!kIsWeb) await _googleSignIn.signOut();
     } catch (_) {
       // Best effort sign-out from Google
     }

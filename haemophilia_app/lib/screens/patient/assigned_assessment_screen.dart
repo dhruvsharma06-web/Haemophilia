@@ -282,6 +282,7 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
     final user = LocalTestConfig.auth.currentUser;
     if (user == null) return;
     try {
+      await DueSessionService().activate(user.uid);
       final current =
           (await LocalTestConfig.database
                   .collection('exerciseAssignments')

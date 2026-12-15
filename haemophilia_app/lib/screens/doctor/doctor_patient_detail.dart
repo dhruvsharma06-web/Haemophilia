@@ -166,7 +166,7 @@ class DoctorPatientDetail extends StatelessWidget {
 
                   final data = assignmentSnap.data!.data()!;
                   final status = sessionExpired(data, DateTime.now())
-                      ? 'expired'
+                      ? expiredSessionLabel(data).toLowerCase()
                       : data['status']?.toString().toLowerCase() ?? 'assigned';
                   final sessionName =
                       data['sessionName']?.toString().trim() ??
@@ -826,9 +826,10 @@ class _DoctorAssignmentStatusCard extends StatelessWidget {
         break;
       case 'expired':
       case 'missed':
+      case 'incomplete':
         statusBg = Colors.grey.shade200;
         statusFg = Colors.grey.shade800;
-        statusLabel = 'EXPIRED';
+        statusLabel = status == 'incomplete' ? 'Incomplete' : 'Missed';
         statusIcon = Icons.timer_off_outlined;
         break;
       case 'assigned':
@@ -848,7 +849,7 @@ class _DoctorAssignmentStatusCard extends StatelessWidget {
     final int completionPct = (completionFraction * 100).toInt();
 
     final int accuracyPct = totalAttemptedReps > 0
-        ? ((correctReps / totalAttemptedReps) * 100).clamp(0, 100).toInt()
+        ? ((correctReps / totalAttemptedReps) * 100).clamp(0, 100).round()
         : (correctReps > 0 ? 100 : 0);
 
     return Card(

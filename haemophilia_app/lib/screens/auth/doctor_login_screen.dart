@@ -90,6 +90,9 @@ class _DoctorLoginScreenState extends State<DoctorLoginScreen> {
                   TextField(
                     controller: emailController,
                     keyboardType: TextInputType.emailAddress,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    autofillHints: const [AutofillHints.email],
                     decoration: InputDecoration(
                       labelText: tr('Email Address'),
                       prefixIcon: const Icon(Icons.email_outlined),
@@ -245,6 +248,9 @@ class _DoctorLoginScreenState extends State<DoctorLoginScreen> {
                           TextField(
                             controller: _idController,
                             keyboardType: TextInputType.emailAddress,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            autofillHints: const [AutofillHints.email],
                             textInputAction: TextInputAction.next,
                             decoration: InputDecoration(
                               labelText: tr('Physiotherapist ID'),
@@ -259,6 +265,9 @@ class _DoctorLoginScreenState extends State<DoctorLoginScreen> {
                           TextField(
                             controller: _passwordController,
                             obscureText: _obscurePassword,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            autofillHints: const [AutofillHints.password],
                             onSubmitted: (_) {
                               if (!_loading) _login();
                             },

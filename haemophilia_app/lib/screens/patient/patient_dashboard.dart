@@ -47,11 +47,13 @@ class _PatientDashboardState extends State<PatientDashboard> {
   int _section = 0;
   Timer? _availabilityTimer;
   bool _activating = false;
+  List<SessionOccurrence> _occurrences = const [];
   Future<void> _activateDueSession() async {
     if (_activating) return;
     _activating = true;
     try {
-      await DueSessionService().activate(widget.user.uid);
+      final occurrences = await DueSessionService().activate(widget.user.uid);
+      if (mounted) setState(() => _occurrences = occurrences);
     } catch (error) {
       debugPrint('Due session activation: $error');
     } finally {
@@ -507,6 +509,12 @@ class _PatientDashboardState extends State<PatientDashboard> {
                                   final bool isPaused =
                                       status == 'paused' ||
                                       status == 'in_progress';
+                                  final next = assignmentData == null
+                                      ? null
+                                      : nextSessionOccurrence(
+                                          assignmentData,
+                                          _occurrences,
+                                        );
                                   final bool hasActiveAssignment =
                                       assignmentSnapshot.hasData &&
                                       assignmentSnapshot.data!.exists &&
@@ -514,6 +522,7 @@ class _PatientDashboardState extends State<PatientDashboard> {
                                       assignmentAvailable(
                                         assignmentData!,
                                         DateTime.now(),
+                                        nextStart: next?.start,
                                       ) &&
                                       hasExercises;
 
@@ -544,7 +553,9 @@ class _PatientDashboardState extends State<PatientDashboard> {
                                       SessionDeadline(
                                         deadline: sessionExpiry(
                                           assignmentData,
+                                          nextStart: next?.start,
                                         )!,
+                                        waitingToStart: true,
                                         onExpired: () {
                                           _activateDueSession();
                                           setState(() {});
@@ -566,9 +577,13 @@ class _PatientDashboardState extends State<PatientDashboard> {
                           const SizedBox(height: 30),
                           PatientSchedulePanel(
                             patientId: widget.user.uid,
+                            occurrences: _occurrences,
                             onScheduleChanged: _activateDueSession,
                           ),
-                          ExpiredSessionsPanel(patientId: widget.user.uid),
+                          ExpiredSessionsPanel(
+                            patientId: widget.user.uid,
+                            occurrences: _occurrences,
+                          ),
                           ExpansionTile(
                             title: Text(tr('Patient screening')),
                             children: [

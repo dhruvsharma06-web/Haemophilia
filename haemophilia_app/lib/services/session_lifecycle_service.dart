@@ -8,15 +8,50 @@ import '../utils/schedule_utils.dart';
 class SessionLifecycleService {
   final _db = LocalTestConfig.database;
 
-  Future<void> expire(String patientId) => _finish(patientId, 'expired');
+  Future<void> expire(
+    String patientId, {
+    List<SessionOccurrence> occurrences = const [],
+  }) => _finish(patientId, 'expired', occurrences: occurrences);
 
   Future<void> cancel(String patientId, {required String expectedKey}) =>
       _finish(patientId, 'cancelled', expectedKey: expectedKey);
+
+  /// A concurrent cancellation must not make the previous session missed.
+  Future<SessionOccurrence?> confirmSuccessor(
+    Transaction tx,
+    Map<String, dynamic> data,
+    List<SessionOccurrence> occurrences,
+  ) async {
+    final next = nextSessionOccurrence(data, occurrences);
+    if (next == null) return null;
+    final doc = await tx.get(_db.collection('exerciseSchedules').doc(next.id));
+    final candidate = doc.data();
+    if (candidate == null ||
+        candidate['patientId'] != data['patientId'] ||
+        candidate['doctorId'] != data['doctorId'] ||
+        sessionDate(candidate['scheduledAt']) != next.start) {
+      return null;
+    }
+    final ready = <String>{};
+    if (candidate['status'] == 'scheduled' &&
+        candidate['managedSeries'] == true) {
+      final series = await tx.get(
+        _db
+            .collection('exerciseScheduleSeries')
+            .doc(candidate['seriesId'].toString()),
+      );
+      if (series.data()?['status'] == 'ready') {
+        ready.add(series.id);
+      }
+    }
+    return isPublishedSchedule(candidate, ready) ? next : null;
+  }
 
   Future<void> _finish(
     String patientId,
     String status, {
     String? expectedKey,
+    List<SessionOccurrence> occurrences = const [],
   }) async {
     final ref = _db.collection('exerciseAssignments').doc(patientId);
     await _db.runTransaction((tx) async {
@@ -28,7 +63,17 @@ class SessionLifecycleService {
       if (expectedKey != null && assignmentKey(data) != expectedKey) {
         throw StateError('The session changed. Refresh and try again.');
       }
-      if (status == 'expired' && !sessionExpired(data, DateTime.now())) return;
+      final now = DateTime.now();
+      final next = status == 'expired'
+          ? await confirmSuccessor(tx, data, occurrences)
+          : null;
+      if (status == 'expired' &&
+          !sessionExpired(data, now, nextStart: next?.start)) {
+        return;
+      }
+      final supersededBy = next != null && !next.start.isAfter(now)
+          ? next.id
+          : null;
       final key = assignmentKey(data);
       final archive = ref.collection('archive').doc(key);
       final archived = await tx.get(archive);
@@ -54,12 +99,13 @@ class SessionLifecycleService {
         tx.set(archive, {
           ...data,
           ...terminal,
+          'supersededByScheduleId': ?supersededBy,
           'patientId': patientId,
           'archiveId': key,
           'archivedAt': FieldValue.serverTimestamp(),
         });
       }
-      tx.update(ref, terminal);
+      tx.update(ref, {...terminal, 'supersededByScheduleId': ?supersededBy});
       if (session != null &&
           session.exists &&
           unfinishedSessionStatuses.contains(session.data()?['status'])) {

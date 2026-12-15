@@ -10,18 +10,21 @@ import 'dart:math' as math;
 import 'package:camera/camera.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../widgets/session_safety_dialog.dart';
 
 import '../../services/assessment_history_service.dart';
 import '../../services/local_pose_service.dart';
+import '../../services/pose/web_pose_source.dart';
 import '../../services/exercise_rules.dart';
 import '../../services/lower_body_assessment.dart';
 import '../../services/patient_calibration.dart';
 import '../../services/session_snapshot_service.dart';
 import '../../widgets/exercise_thresholds.dart';
 import '../../services/session_lifecycle_service.dart';
+import '../../services/due_session_service.dart';
 import '../../utils/schedule_utils.dart';
 import '../../widgets/session_deadline.dart';
 import '../../services/backend_config.dart';
@@ -29,6 +32,8 @@ import '../../services/notification_service.dart';
 import '../../utils/app_localizations.dart';
 import '../../utils/exercise_utils.dart';
 import '../../widgets/exercise_demo/exercise_demo_dialog.dart';
+
+export '../../utils/wireframe_style.dart' show LiveLandmark;
 
 // ================================================================
 // BACKGROUND ISOLATE FRAME CONVERSION (ULTRA-FAST YUV420 -> JPEG)
@@ -100,6 +105,12 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   // ============================================================
 
   final LocalPoseService _poseService = LocalPoseService();
+
+  /// Web only (iPhone Safari / Chrome): browser pose source that replaces the
+  /// camera plugin and the Android native bridge. Always null on Android.
+  WebPoseSource? _webPose;
+  WebPoseSource? _pendingWebPose;
+  String? _webPoseExercise;
   ExerciseRulesAssessment? _rules;
 
   /// Patient-specific targets, loaded once per exercise before tracking starts.
@@ -115,38 +126,57 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   int _timedFrames = 0, _slowFrames = 0;
   double _worstFrameMs = 0;
   String? _repReviewFrame;
+  bool _reviewFrameRequested = false;
+  int _consecutiveFrameErrors = 0;
 
   bool _assessmentStarting = false;
   bool _assessmentReady = false;
+  bool _retryingTracking = false;
   late final AnimationController _poseAnimation;
   List<LiveLandmark> _poseFrom = [];
   List<LiveLandmark> _poseTo = [];
-  DateTime? _lastPoseReceived;
-  double _poseIntervalMs = 80;
+  final _wireframe = WireframeTracker();
+  Duration? _lastPoseReceived;
+  Timer? _wireframeTimeout;
   String? _latestErrorFrame;
 
   Future<void> _retryConnection() async {
-    if (!mounted || _isExitingOrSaving || _completed || _backgroundPaused) {
+    if (!mounted ||
+        !_safetyAccepted ||
+        _retryingTracking ||
+        _isExitingOrSaving ||
+        _completed ||
+        _backgroundPaused) {
       return;
     }
-    await _stopLocalAssessment();
-    await _initializeLocalAssessment();
-    if (_assessmentReady && mounted) {
-      try {
-        if (!_sessionStarted) await _startActiveSessionInFirestore();
-        if (!mounted) return;
-        setState(() => _initializing = false);
-        await _startImageStream();
-      } catch (e) {
-        if (mounted) {
-          setState(
-            () => _connectionError = e is StateError
-                ? tr(e.message.toString())
-                : firebaseErrorMessage(e),
-          );
-        }
+    _retryingTracking = true;
+    try {
+      await _stopLocalAssessment();
+      if (!mounted || _terminalSession) return;
+      if (!_hasCamera) await _initializeCamera();
+      await _startTracking();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _assessmentReady = false;
+          _connectionError = e is WebPoseUnavailable
+              ? _webPoseErrorText(e)
+              : firebaseErrorMessage(
+                  e,
+                  fallback: 'Could not start joint tracking. Please retry.',
+                );
+        });
       }
+    } finally {
+      _retryingTracking = false;
     }
+  }
+
+  Future<void> _startTracking() async {
+    await _initializeLocalAssessment();
+    if (!mounted || _terminalSession || !_assessmentReady) return;
+    if (!_sessionStarted) await _startActiveSessionInFirestore();
+    if (mounted) await _startImageStream();
   }
 
   String _connectionStatus = 'Starting joint tracking...';
@@ -213,6 +243,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   DateTime? _assignmentDeadline;
   String? _assignmentKey;
   bool _terminalSession = false;
+  bool _startingSession = false;
 
   void _watchAssignment() {
     final uid = LocalTestConfig.auth.currentUser?.uid;
@@ -223,7 +254,13 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         .snapshots()
         .listen(
           (doc) {
-            if (!mounted || _completed || _terminalSession) return;
+            if (!mounted ||
+                _completed ||
+                _terminalSession ||
+                _startingSession ||
+                doc.metadata.hasPendingWrites) {
+              return;
+            }
             final data = doc.data();
             if (data == null ||
                 !assignmentAvailable(data, DateTime.now()) ||
@@ -237,19 +274,22 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               return;
             }
             _assignmentKey ??= assignmentKey(data);
-            _assignmentDeadline = sessionExpiry(data);
-            _deadlineTimer?.cancel();
-            _deadlineTimer = Timer(
-              _assignmentDeadline!.difference(DateTime.now()),
-              () {
-                unawaited(_endUnavailableSession('expired'));
-              },
-            );
+            _setDeadline(sessionExpiry(data)!);
           },
           onError: (Object error) {
             debugPrint('Assignment status listener: $error');
           },
         );
+  }
+
+  void _setDeadline(DateTime deadline) {
+    if (_assignmentDeadline != deadline && mounted) {
+      setState(() => _assignmentDeadline = deadline);
+    }
+    _deadlineTimer?.cancel();
+    _deadlineTimer = Timer(deadline.difference(DateTime.now()), () {
+      if (!_startingSession) unawaited(_endUnavailableSession('expired'));
+    });
   }
 
   Future<void> _endUnavailableSession(String reason) async {
@@ -259,6 +299,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _isExitingOrSaving = true;
     _deadlineTimer?.cancel();
     try {
+      if (kIsWeb) _webPose?.stop();
       if (_controller?.value.isStreamingImages == true) {
         await _controller!.stopImageStream();
       }
@@ -284,7 +325,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         ),
         content: Text(
           tr(
-            reason == 'cancelled' ? 'Your doctor cancelled this session.' : 'The one-hour session window has ended. Your recorded progress remains in history.',
+            reason == 'cancelled' ? 'Your doctor cancelled this session.' : 'The session deadline has passed. Your recorded progress remains in history.',
           ),
         ),
         actions: [
@@ -325,16 +366,10 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       ..addListener(() {
         if (_poseFrom.length != 33 || _poseTo.length != 33) return;
         final t = _poseAnimation.value;
-        _landmarksNotifier.value = List.generate(33, (i) {
-          final a = _poseFrom[i];
-          final b = _poseTo[i];
-          return LiveLandmark(
-            x: a.x + (b.x - a.x) * t,
-            y: a.y + (b.y - a.y) * t,
-            z: a.z + (b.z - a.z) * t,
-            visibility: a.visibility + (b.visibility - a.visibility) * t,
-          );
-        });
+        _landmarksNotifier.value = List.generate(
+          33,
+          (i) => LiveLandmark.blend(_poseFrom[i], _poseTo[i], t),
+        );
       });
 
     _resolvedDoctorId = widget.assignedDoctorId ?? '';
@@ -368,37 +403,26 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       _currentCorrectReps = widget.initialCorrectReps;
       _currentTotalReps = widget.initialTotalReps;
       _sessionRepSequence = widget.initialRepSequence;
-      _repCount = widget.initialTotalReps;
-
-      if (widget.initialExerciseProgress != null &&
-          widget.initialExerciseProgress!.isNotEmpty) {
-        _exerciseProgress = widget.initialExerciseProgress!
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-      } else {
-        _exerciseProgress = _assignedExercises.map((e) {
-          final target = _toInt(e['targetCorrectReps']);
-          return {
-            'exercise': e['exercise'],
-            'name': _assignedExerciseDisplayName(
-              e['exercise']?.toString() ?? '',
-            ),
-            'targetCorrectReps': target,
-            'completedCorrectReps': 0,
-            'completedTotalReps': 0,
-            'status': 'pending',
-          };
-        }).toList();
-      }
-
-      if (_currentAssignedIndex < _exerciseProgress.length) {
-        if (_exerciseProgress[_currentAssignedIndex]['status'] != 'completed') {
-          _exerciseProgress[_currentAssignedIndex]['status'] = 'in_progress';
-          _exerciseProgress[_currentAssignedIndex]['completedCorrectReps'] =
-              _currentCorrectReps;
-          _exerciseProgress[_currentAssignedIndex]['completedTotalReps'] =
-              _currentTotalReps;
+      final savedProgress = widget.initialExerciseProgress;
+      _exerciseProgress = alignAssignedExerciseProgress(
+        _assignedExercises,
+        savedProgress,
+      );
+      if (savedProgress != null && savedProgress.isNotEmpty) {
+        while (_currentAssignedIndex < _exerciseProgress.length - 1 &&
+            _exerciseProgress[_currentAssignedIndex]['status'] == 'completed') {
+          _currentAssignedIndex++;
         }
+        final progress = _exerciseProgress[_currentAssignedIndex];
+        _currentCorrectReps = _toInt(progress['completedCorrectReps']);
+        _currentTotalReps = _toInt(progress['completedTotalReps']);
+      }
+      _repCount = _currentTotalReps;
+      final current = _exerciseProgress[_currentAssignedIndex];
+      if (current['status'] != 'completed') {
+        current['status'] = 'in_progress';
+        current['completedCorrectReps'] = _currentCorrectReps;
+        current['completedTotalReps'] = _currentTotalReps;
       }
     }
 
@@ -458,17 +482,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         return;
       }
       _safetyAccepted = true;
+      await _poseService.keepScreenOn(true);
+      if (!mounted || _terminalSession) return;
       await _initializeCamera();
-      await _initializeLocalAssessment();
-      await _startActiveSessionInFirestore();
-
-      if (mounted) {
-        setState(() {
-          _initializing = false;
-        });
-      }
-
-      await _startImageStream();
+      if (kIsWeb) await _keepScreenOn(true);
+      await _startTracking();
     } catch (e) {
       debugPrint('Live assessment initialization error: $e');
 
@@ -476,13 +494,18 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
       setState(() {
         _initializing = false;
-        _connectionError = e is StateError
+        _assessmentReady = false;
+        _connectionError = e is WebPoseUnavailable
+            ? _webPoseErrorText(e)
+            : e is StateError
             ? tr(e.message.toString())
             : firebaseErrorMessage(
                 e,
                 fallback: 'Could not start joint tracking. Please retry.',
               );
       });
+    } finally {
+      if (mounted && _initializing) setState(() => _initializing = false);
     }
   }
 
@@ -494,95 +517,126 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     final user = LocalTestConfig.auth.currentUser;
     if (user == null) throw StateError('Please sign in.');
     final patientId = user.uid;
-    final assignment = await LocalTestConfig.database
-        .collection('exerciseAssignments')
-        .doc(patientId)
-        .get();
-    final assignedData = assignment.data();
-    if (_terminalSession ||
-        assignedData == null ||
-        !assignmentAvailable(assignedData, DateTime.now()) ||
-        (_assignmentKey != null &&
-            _assignmentKey != assignmentKey(assignedData))) {
-      throw StateError('This session is no longer available.');
-    }
-    _assignmentDeadline = sessionExpiry(assignedData);
-    _assignmentKey = assignmentKey(assignedData);
-    _resolvedPatientName = user.displayName ?? '';
-
-    final userDoc = await LocalTestConfig.database
-        .collection('users')
-        .doc(patientId)
-        .get();
-    final userData = userDoc.data();
-    _resolvedDoctorId = userData?['doctorId']?.toString().trim() ?? '';
-    if (_resolvedDoctorId.isEmpty || userData?['accountActive'] == false) {
-      throw StateError('An active doctor assignment is required.');
-    }
-    _resolvedPatientName =
-        userData?['name']?.toString() ?? _resolvedPatientName;
-
+    final db = LocalTestConfig.database;
+    final assignmentRef = db.collection('exerciseAssignments').doc(patientId);
+    final docRef = db.collection('assessmentSessions').doc(_sessionId);
+    _startingSession = true;
+    _deadlineTimer?.cancel();
     try {
-      final docRef = LocalTestConfig.database
-          .collection('assessmentSessions')
-          .doc(_sessionId);
-      final existingDoc = await docRef.get();
-      final bool alreadyExists =
-          existingDoc.exists && existingDoc.data()?['startedAt'] != null;
+      final initial = (await assignmentRef.get()).data();
+      final next = initial == null
+          ? null
+          : await DueSessionService().nextOccurrence(patientId, initial);
+      final result = await db.runTransaction((tx) async {
+        final assignedData = (await tx.get(assignmentRef)).data();
+        final now = DateTime.now();
+        if (_terminalSession ||
+            assignedData == null ||
+            (_assignmentKey != null &&
+                _assignmentKey != assignmentKey(assignedData)) ||
+            (initial != null &&
+                assignmentKey(initial) != assignmentKey(assignedData)) ||
+            (assignedData['sessionId'] != null &&
+                assignedData['sessionId'] != '' &&
+                assignedData['sessionId'] != _sessionId)) {
+          throw StateError('This session is no longer available.');
+        }
+        final confirmed = next == null
+            ? null
+            : await SessionLifecycleService().confirmSuccessor(
+                tx,
+                assignedData,
+                [next],
+              );
+        if (!assignmentAvailable(
+          assignedData,
+          now,
+          nextStart: confirmed?.start,
+        )) {
+          throw StateError('This session is no longer available.');
+        }
+        final userDoc = await tx.get(db.collection('users').doc(patientId));
+        final userData = userDoc.data();
+        final doctorId = userData?['doctorId']?.toString().trim() ?? '';
+        if (doctorId.isEmpty ||
+            userData?['accountActive'] == false ||
+            assignedData['doctorId'] != doctorId) {
+          throw StateError('An active doctor assignment is required.');
+        }
+        final name = userData?['name']?.toString() ?? user.displayName ?? '';
+        final existingDoc = await tx.get(docRef);
+        final alreadyExists = existingDoc.data()?['startedAt'] != null;
+        final flexible = assignedData['sessionPolicy'] == flexibleSessionPolicy;
+        final firstStart = flexible && assignedData['startedAt'] == null;
+        final key = assignmentKey(assignedData);
+        final deadline = firstStart
+            ? now.add(sessionAvailability)
+            : sessionExpiry(assignedData)!;
 
-      final sessionData = <String, dynamic>{
-        'sessionId': _sessionId,
-        'patientId': patientId,
-        'patientName': _resolvedPatientName.isNotEmpty
-            ? _resolvedPatientName
-            : 'Patient',
-        'doctorId': _resolvedDoctorId,
-        'exercise': _currentExerciseDisplayName(),
-        'sessionName': widget.sessionName ?? _currentExerciseDisplayName(),
-        'status': 'active',
-        'practice': !_assignedMode,
-        'safetyConfirmedAt': FieldValue.serverTimestamp(),
-        'recordingConsentVersion': '2026-10-02-v1',
-        'scheduledAt': assignedData['scheduledAt'] ?? assignedData['createdAt'],
-        'expiresAt': Timestamp.fromDate(_assignmentDeadline!),
-        'assignmentId': _assignmentKey,
-        'currentRepCount': math.max(_repCount, _currentTotalReps),
-        'currentScore': _score,
-        'currentForm': _form,
-        'lastUpdatedAt': FieldValue.serverTimestamp(),
-      };
-
-      if (!alreadyExists) {
-        sessionData['startedAt'] = FieldValue.serverTimestamp();
-      } else {
-        sessionData['resumedAt'] = FieldValue.serverTimestamp();
-      }
-
-      final batch = LocalTestConfig.database.batch();
-      batch.set(docRef, sessionData, SetOptions(merge: true));
-      if (_assignedMode) {
-        batch.set(
-          LocalTestConfig.database
-              .collection('exerciseAssignments')
-              .doc(patientId),
-          {
-            'status': 'in_progress',
-            'sessionId': _sessionId,
-            'lastUpdatedAt': FieldValue.serverTimestamp(),
-            'updatedAt': FieldValue.serverTimestamp(),
-          },
-          SetOptions(merge: true),
-        );
-      }
-      await batch.commit();
+        tx.set(docRef, {
+          'sessionId': _sessionId,
+          'patientId': patientId,
+          'patientName': name.isNotEmpty ? name : 'Patient',
+          'doctorId': doctorId,
+          'exercise': _currentExerciseDisplayName(),
+          'sessionName': widget.sessionName ?? _currentExerciseDisplayName(),
+          'status': 'active',
+          'practice': !_assignedMode,
+          'safetyConfirmedAt': FieldValue.serverTimestamp(),
+          'recordingConsentVersion': '2026-10-02-v1',
+          'scheduledAt':
+              assignedData['scheduledAt'] ?? assignedData['createdAt'],
+          'expiresAt': Timestamp.fromDate(deadline),
+          'assignmentId': key,
+          'currentRepCount': math.max(_repCount, _currentTotalReps),
+          'currentScore': _score,
+          'currentForm': _form,
+          'lastUpdatedAt': FieldValue.serverTimestamp(),
+          if (alreadyExists)
+            'resumedAt': FieldValue.serverTimestamp()
+          else
+            'startedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        tx.update(assignmentRef, {
+          'status': 'in_progress',
+          'sessionId': _sessionId,
+          if (firstStart) 'startedAt': FieldValue.serverTimestamp(),
+          'lastUpdatedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        return (key: key, doctorId: doctorId, name: name, deadline: deadline);
+      });
+      _assignmentKey = result.key;
+      _resolvedDoctorId = result.doctorId;
+      _resolvedPatientName = result.name;
       _sessionStarted = true;
-
-      debugPrint(
-        'Active session initialized in Firestore: $_sessionId (resumed: $alreadyExists, doctorId: $_resolvedDoctorId)',
+      _setDeadline(result.deadline);
+      // Read the committed server timestamp, including the first start.
+      unawaited(
+        assignmentRef
+            .get()
+            .then((doc) {
+              final data = doc.data();
+              if (mounted &&
+                  !_completed &&
+                  data != null &&
+                  assignmentKey(data) == result.key &&
+                  sessionExpiry(data) != null) {
+                _setDeadline(sessionExpiry(data)!);
+              }
+            })
+            .catchError((Object error) {
+              debugPrint('Refreshing committed session deadline: $error');
+            }),
       );
     } catch (e) {
+      if (_assignmentDeadline != null && !_completed) {
+        _setDeadline(_assignmentDeadline!);
+      }
       debugPrint('Error initializing active session in Firestore: $e');
       rethrow;
+    } finally {
+      _startingSession = false;
     }
   }
 
@@ -674,7 +728,85 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   // CAMERA INITIALIZATION
   // ============================================================
 
+  bool get _hasCamera => kIsWeb ? _webPose != null : _controller != null;
+
+  Future<Uint8List?> _captureSnapshot({int maxSide = 640}) => kIsWeb
+      ? (_webPose?.snapshot(maxSide: maxSide) ?? Future<Uint8List?>.value())
+      : _poseService.snapshot(maxSide: maxSide);
+
+  Future<Uint8List?> _captureReviewImage() => kIsWeb
+      ? (_webPose?.reviewImage() ?? Future<Uint8List?>.value())
+      : _poseService.reviewImage();
+
+  Future<void> _keepScreenOn(bool enabled) async {
+    if (kIsWeb) {
+      try {
+        await _webPose?.keepScreenOn(enabled);
+      } catch (e) {
+        debugPrint('Screen wake lock unavailable: $e');
+      }
+      return;
+    }
+    await _poseService.keepScreenOn(enabled);
+  }
+
+  /// WebPoseUnavailable messages already carry the patient-facing guidance,
+  /// including how to allow the camera in Safari.
+  String _webPoseErrorText(WebPoseUnavailable e) => e.message;
+
+  /// Web: the engine lost the camera or the model mid-session and could not
+  /// recover. Drop the source so Retry opens the camera again from scratch.
+  void _onWebPoseFailed(WebPoseUnavailable error) {
+    debugPrint('Web pose stopped: ${error.code}');
+    _streaming = false;
+    _webPose?.dispose();
+    if (!mounted) {
+      _webPose = null;
+      return;
+    }
+    setState(() {
+      _webPose = null;
+      _webPoseExercise = null;
+      _assessmentReady = false;
+      _connectionError = _webPoseErrorText(error);
+    });
+  }
+
+  /// Web: opens the browser camera and loads the pose model for the current
+  /// exercise. The preview needs the frame size and lens from this step.
+  Future<void> _initializeWebPose(String exercise) async {
+    // Release the previous camera first (iOS allows one capture session). The
+    // field stays set until the new source is ready so the preview does not
+    // flash the error screen.
+    _webPose?.dispose();
+    final source = WebPoseSource();
+    // Tracked while loading so leaving the screen mid-load releases the camera.
+    _pendingWebPose = source;
+    try {
+      await source.initialize(exercise);
+    } catch (_) {
+      source.dispose();
+      if (mounted) setState(() => _webPose = null);
+      rethrow;
+    } finally {
+      if (identical(_pendingWebPose, source)) _pendingWebPose = null;
+    }
+    if (!mounted) {
+      source.dispose();
+      return;
+    }
+    setState(() {
+      _webPose = source;
+      _webPoseExercise = normalizeExerciseId(exercise);
+      _cameraReady = true;
+    });
+  }
+
   Future<void> _initializeCamera() async {
+    if (kIsWeb) {
+      await _initializeWebPose(_currentAssignedExercise());
+      return;
+    }
     _cameras = await availableCameras();
 
     if (_cameras.isEmpty) {
@@ -697,7 +829,12 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       imageFormatGroup: ImageFormatGroup.yuv420,
     );
 
-    await controller.initialize();
+    try {
+      await controller.initialize();
+    } catch (_) {
+      await controller.dispose();
+      rethrow;
+    }
 
     if (!mounted) {
       await controller.dispose();
@@ -714,12 +851,18 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   // ON-DEVICE TRACKING CONNECTION
   // ============================================================
 
-  ExerciseRulesAssessment _createLocalRules(String exercise,
-      {String hand = 'Left'}) {
+  ExerciseRulesAssessment _createLocalRules(
+    String exercise, {
+    String hand = 'Left',
+  }) {
     final rule = ExerciseRule.forExercise(exercise);
     final calibration = _calibrations[normalizeExerciseId(exercise)];
     return rule.isUpperBody
-        ? ExerciseRulesAssessment(exercise, hand: hand, calibration: calibration)
+        ? ExerciseRulesAssessment(
+            exercise,
+            hand: hand,
+            calibration: calibration,
+          )
         : LowerBodyAssessment(exercise, calibration: calibration);
   }
 
@@ -747,8 +890,15 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   }
 
   Future<void> _initializeLocalAssessment() async {
-    if (_assessmentStarting || _assessmentReady) return;
+    if (!mounted ||
+        _terminalSession ||
+        _assessmentStarting ||
+        _assessmentReady) {
+      return;
+    }
     _assessmentStarting = true;
+    final generation = _poseGeneration;
+    var restartWebStream = false;
     if (mounted) {
       setState(() {
         _connectionStatus = 'Starting joint tracking...';
@@ -756,21 +906,38 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       });
     }
     try {
-      await _poseService.initialize(_currentAssignedExercise());
-      await _ensureCalibration(_currentAssignedExercise());
-      if (!mounted || _terminalSession) return;
+      final exercise = _currentAssignedExercise();
+      if (kIsWeb) {
+        // The browser source picks its model from the exercise at init time,
+        // so reopen it only when the exercise changed.
+        if (_webPose == null ||
+            _webPoseExercise != normalizeExerciseId(exercise)) {
+          // A new source has no callback yet; restart it once tracking is ready.
+          restartWebStream = _streaming;
+          _streaming = false;
+          await _initializeWebPose(exercise);
+        }
+      } else {
+        await _poseService.initialize(exercise);
+      }
+      await _ensureCalibration(exercise);
+      if (!mounted || _terminalSession || generation != _poseGeneration) return;
       _rules = _createLocalRules(
-        _currentAssignedExercise(),
+        exercise,
         hand: _currentCorrectReps.isOdd ? 'Right' : 'Left',
       );
       _poseGeneration++;
+      _consecutiveFrameErrors = 0;
       _assessmentReady = true;
       setState(() => _connectionStatus = 'On-device tracking');
+      if (restartWebStream) unawaited(_startImageStream());
     } catch (error) {
       _assessmentReady = false;
       if (mounted) {
         setState(
-          () => _connectionError = error is StateError
+          () => _connectionError = error is WebPoseUnavailable
+              ? _webPoseErrorText(error)
+              : error is StateError
               ? tr(error.message.toString())
               : tr('Could not start joint tracking. Please retry.'),
         );
@@ -783,9 +950,15 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   Future<void> _stopLocalAssessment() async {
     _poseGeneration++;
     _assessmentReady = false;
+    _clearWireframe();
     _rules?.resetTracking();
     _repReviewFrame = null;
-    await _poseService.reset();
+    _reviewFrameRequested = false;
+    if (kIsWeb) {
+      _webPose?.reset();
+    } else {
+      await _poseService.reset();
+    }
   }
 
   // ============================================================
@@ -819,21 +992,15 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
       if (landmarksData is List) {
         for (final item in landmarksData) {
-          if (item is Map) {
-            newLandmarks.add(
-              LiveLandmark(
-                x: _toDouble(item['x']),
-                y: _toDouble(item['y']),
-                z: _toDouble(item['z']),
-                visibility: _toDouble(item['visibility']),
-              ),
-            );
-          }
+          newLandmarks.add(
+            item is Map ? LiveLandmark.fromMap(item) : LiveLandmark.hidden,
+          );
         }
       }
 
       final completedRep = data['completed_rep'];
       final bool hasCompletedRep = completedRep is Map;
+      var advanceExercise = false;
 
       // State transition debugging (only emits when state actually changes)
       final String backendState = data['state']?.toString().toUpperCase() ?? '';
@@ -873,6 +1040,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
         debugPrint('[REP DEBUG] REP COMPLETED');
         debugPrint('[REP DEBUG] correct=$correct');
+        if (kDebugMode) {
+          debugPrint(
+            'REP_METRICS ${jsonEncode({'exercise': data['exercise'], 'protocol': completedRep['movement_protocol'], 'hand': completedRep['hand'], 'form': completedRep['form'], 'errors': completedRep['error_codes'], 'rom': completedRep['range_of_motion'], 'duration': completedRep['duration'], 'target_reached': completedRep['target_reached'], 'support_coverage': completedRep['support_coverage']})}',
+          );
+        }
         debugPrint('[REP DEBUG] total=$_currentTotalReps');
         debugPrint('[REP DEBUG] correct=$_currentCorrectReps');
 
@@ -893,8 +1065,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
           }
 
           if (target > 0 && _currentCorrectReps >= target) {
-            _switchingExercise = true;
-            unawaited(_handleAssignedTargetReached());
+            advanceExercise = true;
           }
         }
 
@@ -924,9 +1095,16 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               : null);
       if (errorImage != null) _latestErrorFrame = errorImage;
 
-      // 1. Update pose landmarks and form immediately without widget tree rebuild
       final newForm = data['form']?.toString() ?? _form;
-      _formNotifier.value = newForm;
+      _formNotifier.value = _wireframe.formForFrame(
+        liveForm: newForm,
+        stage: backendState,
+        tracking: data['tracking_valid'] != false,
+        elapsed: _assessmentClock.elapsed,
+        completedRepForm: hasCompletedRep
+            ? completedRep['form']?.toString()
+            : null,
+      );
       _updateLandmarksAdaptive(newLandmarks);
 
       // 2. Extract stats & check if UI rebuild is needed
@@ -963,6 +1141,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
           'left_angle',
           'right_angle',
           'score_components',
+          'tracking_metrics',
         ])
           key: data[key],
       };
@@ -991,6 +1170,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
           });
         }
         _syncActiveSessionProgress(force: hasCompletedRep);
+      }
+      // Record the last rep and queue its writes before switching or completing.
+      if (advanceExercise) {
+        _switchingExercise = true;
+        unawaited(_handleAssignedTargetReached());
       }
     } catch (e) {
       debugPrint('Could not process assessment measurements: $e');
@@ -1024,50 +1208,23 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       return;
     }
 
-    try {
-      _poseGeneration++;
-      await _poseService.reset();
-      // Lying exercises need native sideways pose search. Reset alone keeps
-      // the old exercise's sideways setting, so configure each new exercise.
-      await _poseService.initialize(nextExercise);
-      _storeSnapshots();
-      await _ensureCalibration(nextExercise);
-      _rules = _createLocalRules(nextExercise);
-      _repReviewFrame = null;
-    } catch (e) {
-      debugPrint('Could not switch exercise: $e');
-
-      _switchingExercise = false;
-
-      if (mounted) {
-        setState(() {
-          _feedback = 'Could not start the next exercise. Please try again.';
-        });
-      }
-
-      return;
-    }
-
-    if (!mounted) {
-      _switchingExercise = false;
-      return;
-    }
-
+    _storeSnapshots();
     setState(() {
+      _assessmentReady = false;
       _currentAssignedIndex = nextIndex;
+      _exerciseProgress[nextIndex]['status'] = 'in_progress';
 
       _currentCorrectReps = 0;
       _currentTotalReps = 0;
 
       _lastCompletedRep = null;
       _latestErrorFrame = null;
-      _lastPoseReceived = null;
 
       _repCount = 0;
 
       _form = 'Waiting';
 
-      _feedback = 'Starting ${_assignedExerciseDisplayName(nextExercise)}...';
+      _feedback = 'Position yourself in front of the camera.';
 
       _score = 0;
       _scoreAvailable = false;
@@ -1076,8 +1233,23 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       _speed = 'Waiting';
       _errorType = '';
     });
-
-    _switchingExercise = false;
+    // Save the next index before starting its detector so that retry and resume
+    // use the new exercise even if initialization fails.
+    _syncActiveSessionProgress(force: true);
+    try {
+      await _stopLocalAssessment();
+      if (!_backgroundPaused) await _initializeLocalAssessment();
+    } catch (e) {
+      if (mounted && !_terminalSession) {
+        setState(() {
+          _connectionError = tr(
+            'Could not start joint tracking. Please retry.',
+          );
+        });
+      }
+    } finally {
+      _switchingExercise = false;
+    }
   }
 
   Future<void> _completeAssignedSession() async {
@@ -1089,6 +1261,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
     // 1. Immediately stop the camera stream
     try {
+      if (kIsWeb) _webPose?.stop();
       if (_controller != null && _controller!.value.isStreamingImages) {
         await _controller!.stopImageStream();
       }
@@ -1323,61 +1496,39 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   }
 
   void _updateLandmarksAdaptive(List<LiveLandmark> next) {
-    final received = DateTime.now();
     if (next.length != 33) {
-      _poseAnimation.stop();
-      _landmarksNotifier.value = [];
-      _lastPoseReceived = null;
+      _clearWireframe();
       return;
     }
-    if (_lastPoseReceived != null) {
-      final interval = received.difference(_lastPoseReceived!).inMilliseconds;
-      _poseIntervalMs = (_poseIntervalMs * 0.6 + interval * 0.4)
-          .clamp(50, 200)
-          .toDouble();
-    }
+    final received = _assessmentClock.elapsed;
+    final previous = _lastPoseReceived ?? received;
     _lastPoseReceived = received;
-    // Interpolate over the measured response interval rather than freezing
-    // after 50ms on a slower network. No extrapolated pose is sent to the AI.
-    _poseAnimation.duration = Duration(milliseconds: _poseIntervalMs.round());
-
+    _wireframeTimeout?.cancel();
+    _wireframeTimeout = Timer(
+      const Duration(milliseconds: 900),
+      _clearWireframe,
+    );
+    _poseAnimation.duration = Duration(
+      milliseconds: (received - previous).inMilliseconds.clamp(35, 110),
+    );
+    final smoothed = _wireframe.update(next);
     final current = _landmarksNotifier.value;
     if (current.length != 33) {
-      _landmarksNotifier.value = next;
+      _landmarksNotifier.value = smoothed;
       return;
     }
-
-    final List<LiveLandmark> smoothed = List<LiveLandmark>.generate(33, (i) {
-      final a = current[i];
-      final b = next[i];
-
-      final dx = b.x - a.x;
-      final dy = b.y - a.y;
-      final distSq = dx * dx + dy * dy;
-
-      // Adaptive smoothing factor:
-      // Follow large movements directly; gently suppress small stationary jitter.
-      final double alpha;
-      if (distSq >= 0.0016) {
-        alpha = 1.0;
-      } else if (distSq <= 0.0001) {
-        alpha = 0.70;
-      } else {
-        final t = (distSq - 0.0001) / 0.0015;
-        alpha = 0.70 + 0.30 * t;
-      }
-
-      return LiveLandmark(
-        x: a.x + dx * alpha,
-        y: a.y + dy * alpha,
-        z: a.z + (b.z - a.z) * alpha,
-        visibility: a.visibility + (b.visibility - a.visibility) * alpha,
-      );
-    });
-
     _poseFrom = current;
     _poseTo = smoothed;
     _poseAnimation.forward(from: 0);
+  }
+
+  void _clearWireframe() {
+    _wireframeTimeout?.cancel();
+    _poseAnimation.stop();
+    _wireframe.clear();
+    _lastPoseReceived = null;
+    _landmarksNotifier.value = const [];
+    _formNotifier.value = 'Waiting';
   }
 
   Future<void> _showErrorFrame(String url) async {
@@ -1396,7 +1547,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
   Future<void> _startImageStream() async {
     if (_terminalSession) return;
-    if (_controller == null) {
+    if (!_hasCamera) {
       return;
     }
 
@@ -1412,6 +1563,24 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       return;
     }
 
+    if (kIsWeb) {
+      try {
+        _webPose!.start(_handlePoseThrottled, onError: _onWebPoseFailed);
+        _streaming = true;
+      } catch (e) {
+        debugPrint('Could not start web pose stream: $e');
+        if (mounted) {
+          setState(() {
+            _assessmentReady = false;
+            _connectionError = e is WebPoseUnavailable
+                ? _webPoseErrorText(e)
+                : tr('Could not start the camera. Please retry.');
+          });
+        }
+      }
+      return;
+    }
+
     try {
       await _controller!.startImageStream(_processCameraImage);
 
@@ -1423,6 +1592,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
       if (mounted) {
         setState(() {
+          _assessmentReady = false;
           _connectionError = tr('Could not start the camera. Please retry.');
         });
       }
@@ -1466,64 +1636,21 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
           _completed) {
         return;
       }
-      final landmarks = (pose['landmarks'] as List)
-          .map((p) => Map<String, dynamic>.from(p as Map))
-          .toList();
-      final state = _rules!.update(
-        landmarks,
-        (pose['width'] as num).toDouble(),
-        (pose['height'] as num).toDouble(),
-        timestamp,
-        worldLandmarks: (pose['world_landmarks'] as List?)
-            ?.map((point) => Map<String, dynamic>.from(point as Map))
-            .toList(),
-        angleSource: pose['angle_source'] as String?,
-      );
-      if (state['state'] == 'READY') {
-        _repReviewFrame = null;
-        _latestErrorFrame = null;
-      }
-      if (_assignedMode) {
-        _snapshots.observe(
-          exercise: _currentAssignedExercise(),
-          sessionId: _sessionId,
-          state: state,
-          landmarks: landmarks,
-          capture: _poseService.snapshot,
-        );
-      }
-      final rep = state['completed_rep'];
-      if (_repReviewFrame == null &&
-          (state['form'] == 'incorrect' ||
-              (rep is Map && rep['form'] == 'incorrect'))) {
-        final bytes = await _poseService.reviewImage();
-        if (bytes != null && generation == _poseGeneration) {
-          _repReviewFrame = 'data:image/jpeg;base64,${base64Encode(bytes)}';
-          state['error_frame_url'] = _repReviewFrame;
-        }
-      }
-      if (rep is Map && rep['form'] == 'incorrect' && _repReviewFrame != null) {
-        rep['error_frame_url'] = _repReviewFrame;
-      }
-      if (!mounted ||
-          generation != _poseGeneration ||
-          _isExitingOrSaving ||
-          _backgroundPaused ||
-          _completed) {
-        return;
-      }
-      _handleAssessmentState(state);
+      await _handlePose(pose, generation: generation, timestamp: timestamp);
     } catch (error) {
+      if (!mounted || generation != _poseGeneration) return;
       debugPrint('On-device pose processing failed: $error');
       _rules?.resetTracking();
+      _clearWireframe();
+      _repReviewFrame = null;
+      _reviewFrameRequested = false;
+      if (++_consecutiveFrameErrors < 3) return;
       _assessmentReady = false;
-      if (mounted) {
-        setState(
-          () => _connectionError = tr(
-            'Could not process camera frames. Please retry.',
-          ),
-        );
-      }
+      setState(
+        () => _connectionError = tr(
+          'Could not process camera frames. Please retry.',
+        ),
+      );
     } finally {
       _processedPoses++;
       _poseTimeTotalMs += timer.elapsedMicroseconds / 1000;
@@ -1537,6 +1664,177 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               .clamp(66, 200);
       _processingFrame = false;
     }
+  }
+
+  /// Web entry point: same guards and throttle as [_processCameraImage], with
+  /// the pose already produced by the browser source (which also throttles).
+  Future<void> _handlePoseThrottled(Map<String, dynamic> pose) async {
+    if (!mounted ||
+        _isExitingOrSaving ||
+        _backgroundPaused ||
+        _completed ||
+        _switchingExercise ||
+        !_assessmentReady ||
+        _rules == null ||
+        _processingFrame) {
+      return;
+    }
+    final now = DateTime.now();
+    if (now.difference(_lastPoseDispatched).inMilliseconds <
+        _processingIntervalMs) {
+      return;
+    }
+    _processingFrame = true;
+    _lastPoseDispatched = now;
+    final generation = _poseGeneration;
+    final timestamp = _assessmentClock.elapsedMicroseconds / 1000000;
+    final timer = Stopwatch()..start();
+    try {
+      await _handlePose(pose, generation: generation, timestamp: timestamp);
+    } catch (error) {
+      if (!mounted || generation != _poseGeneration) return;
+      debugPrint('Web pose processing failed: $error');
+      _rules?.resetTracking();
+      _clearWireframe();
+      _repReviewFrame = null;
+      _reviewFrameRequested = false;
+      if (++_consecutiveFrameErrors < 3) return;
+      _assessmentReady = false;
+      setState(
+        () => _connectionError = tr(
+          'Could not process camera frames. Please retry.',
+        ),
+      );
+    } finally {
+      _processedPoses++;
+      _poseTimeTotalMs += timer.elapsedMicroseconds / 1000;
+      _processingIntervalMs =
+          (_processingIntervalMs * .7 + timer.elapsedMilliseconds * 1.2 * .3)
+              .clamp(66, 200);
+      _processingFrame = false;
+    }
+  }
+
+  /// Everything that happens once a pose has been produced, whether by the
+  /// Android native bridge or by the web pose source.
+  Future<void> _handlePose(
+    Map<String, dynamic> pose, {
+    required int generation,
+    required double timestamp,
+  }) async {
+    final landmarks = (pose['landmarks'] as List)
+        .map((p) => Map<String, dynamic>.from(p as Map))
+        .toList();
+    final state = _rules!.update(
+      landmarks,
+      (pose['width'] as num).toDouble(),
+      (pose['height'] as num).toDouble(),
+      timestamp,
+      worldLandmarks: (pose['world_landmarks'] as List?)
+          ?.map((point) => Map<String, dynamic>.from(point as Map))
+          .toList(),
+      angleSource: pose['angle_source'] as String?,
+    );
+    _consecutiveFrameErrors = 0;
+    if (kDebugMode &&
+        const bool.fromEnvironment('POSE_DIAGNOSTICS') &&
+        _processedPoses < 1800 &&
+        [
+          kShoulderRotation,
+          kAssistedElbowFlexionV5,
+        ].contains(_rules!.rule.id)) {
+      List<List<Object?>> pack(Object? raw, {bool hands = true}) {
+        if (raw is! List) return [];
+        return [
+          for (final i
+              in hands
+                  ? [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+                  : [11, 12, 13, 14, 15, 16, 23, 24])
+            if (i < raw.length)
+              [
+                i,
+                for (final key in ['x', 'y', 'z', 'visibility'])
+                  raw[i][key] is num && (raw[i][key] as num).isFinite
+                      ? ((raw[i][key] as num).toDouble() * 10000).round() /
+                            10000
+                      : null,
+              ],
+        ];
+      }
+
+      debugPrint(
+        'POSE_IMAGE ${jsonEncode({'exercise': _rules!.rule.id, 't': timestamp, 'width': pose['width'], 'height': pose['height'], 'source': state['angle_source'], 'model': pose['pose_model'], 'mode': pose['pose_mode'], 'image': pack(pose['landmarks']), 'stage': state['state'], 'hand': state['expected_hand'], 'reps': state['rep_count'], 'form': state['form']})}',
+      );
+      debugPrint(
+        'POSE_WORLD ${jsonEncode({'exercise': _rules!.rule.id, 't': timestamp, 'world': pack(pose['world_landmarks'], hands: false)})}',
+      );
+    }
+    if (kDebugMode &&
+        _processedPoses % 30 == 0 &&
+        [
+          kShoulderRotation,
+          kAssistedElbowFlexionV5,
+        ].contains(_rules!.rule.id)) {
+      debugPrint(
+        'EXERCISE_DIAGNOSTIC ${jsonEncode({
+          'exercise': _rules!.rule.id,
+          'source': state['angle_source'] ?? pose['angle_source'] ?? 'mlkit_image',
+          'stage': state['state'],
+          'hand': state['expected_hand'],
+          'left': state['left_angle'],
+          'right': state['right_angle'],
+          'reps': state['rep_count'],
+          'support_distance_ratio': state['support_distance_ratio'],
+          'support_contact_ratio': state['support_contact_ratio'],
+          'movement_protocol': state['movement_protocol'],
+          'form': state['form'],
+          'error': state['error_type'],
+          'pose_model': pose['pose_model'],
+          'pose_mode': pose['pose_mode'],
+          'posture': state['tracking_metrics'],
+          'feedback': state['feedback'],
+          'visibility': {
+            for (final index in [11, 12, 13, 14, 15, 16, 23, 24]) '$index': landmarks.length > index ? landmarks[index]['visibility'] : null,
+          },
+        })}',
+      );
+    }
+    if (state['state'] == 'READY') {
+      _repReviewFrame = null;
+      _reviewFrameRequested = false;
+      _latestErrorFrame = null;
+    }
+    if (_assignedMode) {
+      _snapshots.observe(
+        exercise: _currentAssignedExercise(),
+        sessionId: _sessionId,
+        state: state,
+        landmarks: landmarks,
+        capture: _captureSnapshot,
+      );
+    }
+    final rep = state['completed_rep'];
+    if (!_reviewFrameRequested &&
+        (state['form'] == 'incorrect' ||
+            (rep is Map && rep['form'] == 'incorrect'))) {
+      _reviewFrameRequested = true;
+      final bytes = await _captureReviewImage();
+      if (bytes != null && generation == _poseGeneration) {
+        _repReviewFrame = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+        state['error_frame_url'] = _repReviewFrame;
+      }
+    }
+    if (rep is Map && rep['form'] == 'incorrect' && _repReviewFrame != null) {
+      rep['error_frame_url'] = _repReviewFrame;
+    }
+    if (!mounted ||
+        generation != _poseGeneration ||
+        _isExitingOrSaving ||
+        _backgroundPaused ||
+        _completed) {
+      return;
+    }
+    _handleAssessmentState(state);
   }
 
   // ============================================================
@@ -1612,8 +1910,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     }
     try {
       if (!_assessmentReady) await _initializeLocalAssessment();
-      await _startActiveSessionInFirestore();
       _backgroundPaused = false;
+      if (!_assessmentReady || !mounted || _terminalSession) return;
+      await _startActiveSessionInFirestore();
       await _startImageStream();
     } catch (e) {
       if (mounted) setState(() => _connectionError = e.toString());
@@ -1622,7 +1921,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
   Future<void> _autoPauseStateInBackground() async {
     _backgroundPaused = true;
+    _poseGeneration++;
+    _clearWireframe();
+    _rules?.resetTracking();
     try {
+      if (kIsWeb) _webPose?.stop();
       if (_controller?.value.isStreamingImages == true) {
         await _controller!.stopImageStream();
       }
@@ -2726,6 +3029,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                   showExerciseDemoDialog(
                     context,
                     exerciseName: _currentExerciseDisplayName(),
+                    ruleOverride: _rules?.rule,
                   );
                 },
                 icon: const Icon(
@@ -2794,7 +3098,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       return const Center(child: CircularProgressIndicator());
     }
 
-    if (!_cameraReady || _controller == null) {
+    if (!_cameraReady || !_hasCamera) {
       return _buildErrorScreen(
         _connectionError ?? 'Camera could not be started.',
       );
@@ -2805,24 +3109,38 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     return Stack(
       fit: StackFit.expand,
       children: [
-        CameraPreview(_controller!),
-
-        // Skeleton overlay isolated with RepaintBoundary
-        Positioned.fill(
-          child: IgnorePointer(
-            child: RepaintBoundary(
-              child: CustomPaint(
-                painter: PosePainter(
-                  landmarksNotifier: _landmarksNotifier,
-                  formNotifier: _formNotifier,
-                  isFrontCamera:
-                      _controller?.description.lensDirection ==
-                      CameraLensDirection.front,
+        // Preview and skeleton share the exact same viewport and orientation.
+        if (kIsWeb)
+          _webPose!.preview(
+            overlay: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: PosePainter(
+                    landmarksNotifier: _landmarksNotifier,
+                    formNotifier: _formNotifier,
+                    isFrontCamera: _webPose!.isFrontCamera,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else
+          CameraPreview(
+            _controller!,
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: PosePainter(
+                    landmarksNotifier: _landmarksNotifier,
+                    formNotifier: _formNotifier,
+                    isFrontCamera:
+                        _controller?.description.lensDirection ==
+                        CameraLensDirection.front,
+                  ),
                 ),
               ),
             ),
           ),
-        ),
 
         // Top information panel.
         Positioned(top: 10, left: 10, right: 10, child: _buildTopPanel()),
@@ -2990,6 +3308,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                       showExerciseDemoDialog(
                         context,
                         exerciseName: _currentExerciseDisplayName(),
+                        ruleOverride: _rules?.rule,
                       );
                     },
                     child: Container(
@@ -3041,7 +3360,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               children: [
                 _compactStat(
                   tr('Stage'),
-                  tr((_movementMetrics['state'] ?? 'POSITIONING').toString()),
+                  movementStageLabel(
+                    (_movementMetrics['state'] ?? 'POSITIONING').toString(),
+                  ),
                 ),
                 _compactStat(
                   tr(_rules?.rule.isUpperBody == false ? 'Leg' : 'Arm'),
@@ -3060,8 +3381,12 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                       : tr('Not yet'),
                 ),
                 _compactStat(
-                  tr(ExerciseRule.forExercise(_currentAssignedExercise())
-                          .isUpperBody ? 'Last score' : 'Camera score'),
+                  tr(
+                    ExerciseRule.forExercise(_currentAssignedExercise())
+                            .isUpperBody
+                        ? 'Last score'
+                        : 'Camera score',
+                  ),
                   _scoreAvailable ? _score.toStringAsFixed(0) : '—',
                 ),
               ],
@@ -3165,9 +3490,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                           'descriptive_movement_control'
                       ? 'CONTROL'
                       : _movementMetrics['score_kind'] ==
-                              'rule_heuristic_not_accuracy'
-                          ? 'Camera score'
-                          : 'Last score',
+                            'rule_heuristic_not_accuracy'
+                      ? 'Camera score'
+                      : 'Last score',
                 ),
                 _scoreAvailable ? _score.toStringAsFixed(0) : '—',
               ),
@@ -3207,6 +3532,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                   content: SingleChildScrollView(
                     child: ExerciseThresholds(
                       exercise: _currentAssignedExercise(),
+                      ruleOverride: _rules?.rule,
                     ),
                   ),
                   actions: [
@@ -3238,9 +3564,22 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                   tr(_rules?.rule.isUpperBody == false ? 'Leg' : 'Arm'),
                   tr(_movementMetrics['expected_hand'].toString()),
                 ),
+                if (_rules?.rule.id == kShoulderRotation &&
+                    _movementMetrics['tracking_metrics'] is Map) ...[
+                  _compactStat(
+                    tr('Elbow bend'),
+                    'L ${_toDouble((_movementMetrics['tracking_metrics'] as Map)['left_elbow_bend']).toStringAsFixed(0)}° / R ${_toDouble((_movementMetrics['tracking_metrics'] as Map)['right_elbow_bend']).toStringAsFixed(0)}°',
+                  ),
+                  _compactStat(
+                    tr('Upper arm position'),
+                    'L ${_toDouble((_movementMetrics['tracking_metrics'] as Map)['left_image_upper_arm']).toStringAsFixed(0)}° / R ${_toDouble((_movementMetrics['tracking_metrics'] as Map)['right_image_upper_arm']).toStringAsFixed(0)}°',
+                  ),
+                ],
                 _compactStat(
                   tr('Stage'),
-                  tr((_movementMetrics['state'] ?? 'READY').toString()),
+                  movementStageLabel(
+                    (_movementMetrics['state'] ?? 'READY').toString(),
+                  ),
                 ),
                 _compactStat(
                   tr('Angle'),
@@ -3494,7 +3833,10 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               ),
             ],
             const SizedBox(height: 12),
-            ExerciseThresholds(exercise: _currentAssignedExercise()),
+            ExerciseThresholds(
+              exercise: _currentAssignedExercise(),
+              ruleOverride: _rules?.rule,
+            ),
           ],
         ),
       ),
@@ -3532,6 +3874,8 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
+            if (_safetyAccepted)
+              TextButton(onPressed: _retryConnection, child: Text(tr('Retry'))),
             FilledButton(
               onPressed: () {
                 Navigator.pop(context);
@@ -3558,13 +3902,27 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     _isExitingOrSaving = true;
     _streaming = false;
     _assessmentReady = false;
+    _wireframeTimeout?.cancel();
     _poseAnimation.dispose();
 
     _landmarksNotifier.dispose();
     _formNotifier.dispose();
 
     _poseGeneration++;
-    _poseService.dispose();
+    if (kIsWeb) {
+      final web = _webPose;
+      _webPose = null;
+      if (web != null) {
+        web.stop();
+        if (_safetyAccepted) unawaited(web.keepScreenOn(false));
+        web.dispose();
+      }
+      _pendingWebPose?.dispose();
+      _pendingWebPose = null;
+    } else {
+      if (_safetyAccepted) unawaited(_poseService.keepScreenOn(false));
+      _poseService.dispose();
+    }
 
     try {
       if (_controller != null && _controller!.value.isStreamingImages) {
@@ -3593,36 +3951,10 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 }
 
 // ================================================================
-// LANDMARK MODEL
-// ================================================================
-
-class LiveLandmark {
-  final double x;
-  final double y;
-  final double z;
-  final double visibility;
-
-  const LiveLandmark({
-    required this.x,
-    required this.y,
-    required this.z,
-    required this.visibility,
-  });
-}
-
-// ================================================================
 // POSE PAINTER (OPTIMIZED + ISOLATED REPAINT)
 // ================================================================
 
 class PosePainter extends CustomPainter {
-  bool _visible(LiveLandmark point) =>
-      point.visibility >= .4 &&
-      point.x.isFinite &&
-      point.y.isFinite &&
-      point.x >= 0 &&
-      point.x <= 1 &&
-      point.y >= 0 &&
-      point.y <= 1;
   final ValueNotifier<List<LiveLandmark>> landmarksNotifier;
   final ValueNotifier<String> formNotifier;
   final bool isFrontCamera;
@@ -3720,7 +4052,7 @@ class PosePainter extends CustomPainter {
       final int first = connection[0];
       final int second = connection[1];
 
-      if (!_visible(landmarks[first]) || !_visible(landmarks[second])) {
+      if (!landmarks[first].drawable || !landmarks[second].drawable) {
         continue;
       }
 
@@ -3728,7 +4060,7 @@ class PosePainter extends CustomPainter {
     }
 
     for (int i = 0; i < 33; i++) {
-      if (!_visible(landmarks[i])) {
+      if (!landmarks[i].drawable) {
         continue;
       }
 

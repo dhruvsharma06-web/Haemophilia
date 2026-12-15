@@ -53,6 +53,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          # Keep CI on the SDK used for local regression/build verification.
+          flutter-version: '3.47.9'
           channel: stable
           cache: true
       - run: flutter --version
@@ -107,6 +109,7 @@ jobs:
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.47.9'
           channel: stable
           cache: true
       - run: flutter pub get
@@ -141,6 +144,19 @@ jobs:
             grep -E 'Error|error' build_web.txt | head -40 | sed 's/^/::error::/'
             exit 1
           }
+      - name: Verify vendored pose assets
+        shell: bash
+        working-directory: haemophilia_app/web/pose
+        run: sha256sum -c CHECKSUMS.sha256
+
+      - name: Build web patient app
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter build web --release -t lib/main.dart --output build/patient_web 2>&1 | tee build_web_patient.txt || {
+            grep -E 'Error|error' build_web_patient.txt | head -40 | sed 's/^/::error::/'
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: somaiya-hemophysio-apk
@@ -150,6 +166,11 @@ jobs:
         with:
           name: admin-portal-web
           path: haemophilia_app/build/admin_web
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patient-app-web
+          path: haemophilia_app/build/patient_web
           if-no-files-found: error
 
   deploy-admin:
@@ -178,3 +199,34 @@ jobs:
       - name: Skipped
         if: env.FIREBASE_SERVICE_ACCOUNT == ''
         run: echo "Add the FIREBASE_SERVICE_ACCOUNT secret to deploy the admin portal automatically."
+
+  deploy-patient:
+    # Deploys only from main, and only when a FIREBASE_SERVICE_ACCOUNT secret
+    # exists. The secret itself is exposed to the Deploy step alone.
+    name: Deploy patient web app to Firebase Hosting
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      HAS_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_SERVICE_ACCOUNT == 'true'
+      - uses: actions/download-artifact@v4
+        if: env.HAS_SERVICE_ACCOUNT == 'true'
+        with:
+          name: patient-app-web
+          path: haemophilia_app/build/patient_web
+      - name: Deploy
+        if: env.HAS_SERVICE_ACCOUNT == 'true'
+        working-directory: haemophilia_app
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          npx --yes firebase-tools@15.39.0 deploy --only hosting:patient --project haemophilia-physiotherapy-ai --non-interactive
+          rm -f "$RUNNER_TEMP/sa.json"
+      - name: Skipped
+        if: env.HAS_SERVICE_ACCOUNT != 'true'
+        run: echo "Add the FIREBASE_SERVICE_ACCOUNT secret to deploy the patient web app automatically."

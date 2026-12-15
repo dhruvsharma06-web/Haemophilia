@@ -10,10 +10,12 @@ import '../screens/support/help_screen.dart';
 
 class PatientSchedulePanel extends StatelessWidget {
   final String patientId;
+  final List<SessionOccurrence> occurrences;
   final Future<void> Function() onScheduleChanged;
   const PatientSchedulePanel({
     super.key,
     required this.patientId,
+    required this.occurrences,
     required this.onScheduleChanged,
   });
 
@@ -42,10 +44,11 @@ class PatientSchedulePanel extends StatelessWidget {
             return Text(firebaseErrorMessage(snapshot.error));
           }
           if (!snapshot.hasData) return const LinearProgressIndicator();
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (context.mounted) onScheduleChanged();
-          });
           final now = DateTime.now();
+          DateTime? deadline(Map<String, dynamic> data) => sessionExpiry(
+            data,
+            nextStart: nextSessionOccurrence(data, occurrences)?.start,
+          );
           final docs =
               snapshot.data!.docs.where((doc) {
                 final d = doc.data();
@@ -62,7 +65,7 @@ class PatientSchedulePanel extends StatelessWidget {
                 (doc) =>
                     doc.data()['status'] == 'scheduled' &&
                     doc.data()['expiresAt'] is Timestamp &&
-                    sessionExpiry(doc.data())!.isAfter(now),
+                    deadline(doc.data())?.isAfter(now) == true,
               )
               .toList();
           final previous = docs
@@ -83,9 +86,9 @@ class PatientSchedulePanel extends StatelessWidget {
                 d['status'] == 'missed' ||
                 (d['status'] == 'scheduled' &&
                     d['expiresAt'] is Timestamp &&
-                    !sessionExpiry(d)!.isAfter(now));
+                    deadline(d)?.isAfter(now) != true);
             final label = expired
-                ? 'Expired'
+                ? 'Missed'
                 : d['status'] == 'cancelled'
                 ? 'Cancelled'
                 : d['status'] == 'activated'

@@ -37,14 +37,13 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
   double? _baselineAngle;
   double? _leftReadyAngle;
   double? _rightReadyAngle;
+  double? _leftReadyHeelDistance;
+  double? _rightReadyHeelDistance;
   double? _pelvisY;
   double? _headY;
   double? _thighAngle;
   double _restHeelDistance = 0;
   double _minimumHeelDistance = double.infinity;
-  double _minimumSlideAngle = double.infinity;
-  bool _slideJudged = false;
-  bool _slideInsufficient = false;
   final Map<int, double> _heelBaseline = {};
   final Map<String, double> _errorSince = {};
   final List<double> _angles = [];
@@ -69,14 +68,13 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     _baselineAngle = null;
     _leftReadyAngle = null;
     _rightReadyAngle = null;
+    _leftReadyHeelDistance = null;
+    _rightReadyHeelDistance = null;
     _pelvisY = null;
     _headY = null;
     _thighAngle = null;
     _restHeelDistance = 0;
     _minimumHeelDistance = double.infinity;
-    _minimumSlideAngle = double.infinity;
-    _slideJudged = false;
-    _slideInsufficient = false;
     _heelBaseline.clear();
     _errorSince.clear();
     _angles.clear();
@@ -119,49 +117,47 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     _lastTime = time;
 
     final pose = _Pose(landmarks, width, height);
+    final leftAngle = _observableAngle(pose, false);
+    final rightAngle = _observableAngle(pose, true);
     if (!_active && !_ready) {
-      final left = pose.quality(false);
-      final right = pose.quality(true);
-      if (right > left + .05) {
+      final left = _readyAngle(pose, false, leftAngle);
+      final right = _readyAngle(pose, true, rightAngle);
+      if (right != null &&
+          (left == null || pose.quality(true) > pose.quality(false) + .05)) {
         _leg = 'Right';
-      } else if (left > right + .05) {
+      } else if (left != null &&
+          (right == null || pose.quality(false) > pose.quality(true) + .05)) {
+        _leg = 'Left';
+      } else if (leftAngle == null && rightAngle != null) {
+        _leg = 'Right';
+      } else if (rightAngle == null && leftAngle != null) {
         _leg = 'Left';
       }
     }
 
-    var angle = _driver(pose, _leg == 'Right');
+    var angle = _leg == 'Right' ? rightAngle : leftAngle;
     if (_ready && !_active && !_profile.isSquat) {
-      final left = _driver(pose, false);
-      final right = _driver(pose, true);
-      final leftMotion = left == null || _leftReadyAngle == null
+      final leftMotion = leftAngle == null || _leftReadyAngle == null
           ? 0.0
-          : (left - _leftReadyAngle!).abs();
-      final rightMotion = right == null || _rightReadyAngle == null
+          : (leftAngle - _leftReadyAngle!).abs();
+      final rightMotion = rightAngle == null || _rightReadyAngle == null
           ? 0.0
-          : (right - _rightReadyAngle!).abs();
+          : (rightAngle - _rightReadyAngle!).abs();
       if (_leg == 'Left' && rightMotion >= 12 && rightMotion > leftMotion + 8) {
         _leg = 'Right';
-        angle = right;
+        angle = rightAngle;
         _baselineAngle = _rightReadyAngle;
       } else if (_leg == 'Right' &&
           leftMotion >= 12 &&
           leftMotion > rightMotion + 8) {
         _leg = 'Left';
-        angle = left;
+        angle = leftAngle;
         _baselineAngle = _leftReadyAngle;
       }
     }
 
     final right = _leg == 'Right';
-    final sh = right ? 12 : 11;
-    final hip = right ? 24 : 23;
-    final knee = right ? 26 : 25;
-    final ankle = right ? 28 : 27;
-    final heel = right ? 30 : 29;
-    if (![sh, hip, knee, ankle].every(pose.visible) ||
-        angle == null ||
-        !angle.isFinite ||
-        pose.pixelDistance(sh, hip) < 20) {
+    if (angle == null) {
       resetTracking();
       return _state(
         landmarks,
@@ -170,9 +166,15 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
       );
     }
 
-    final atRest = _profile.increasing
-        ? angle <= _profile.exitAngle
-        : angle >= _profile.exitAngle;
+    // A knee angle alone cannot distinguish a heel slide from standing up
+    // or stepping into view. Check the demo's setup before arming the rep.
+    if ((_lyingExercise || !_active && !_ready) &&
+        !_matchesSetup(pose, right)) {
+      resetTracking();
+      return _state(landmarks, null, _setupFeedback);
+    }
+
+    final atRest = _atRest(angle);
     final enters = _profile.increasing
         ? angle >= _profile.enterAngle
         : angle <= _profile.enterAngle;
@@ -181,19 +183,21 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
         : angle <= _profile.target + ExerciseRule.angleMargin;
 
     if (!_active) {
-      if (rule.id == kHeelSlide && pose.visible(hip) && pose.visible(heel)) {
-        _restHeelDistance = math.max(
-          _restHeelDistance,
-          pose.pixelDistance(hip, heel),
-        );
-      }
       if (atRest) {
         _readySince ??= time;
         if (!_ready && time - _readySince! >= ExerciseRule.readyHoldSeconds) {
           _ready = true;
           stage = 'READY';
-          _leftReadyAngle = _driver(pose, false);
-          _rightReadyAngle = _driver(pose, true);
+          _leftReadyAngle = _readyAngle(pose, false, leftAngle);
+          _rightReadyAngle = _readyAngle(pose, true, rightAngle);
+          if (rule.id == kHeelSlide) {
+            _leftReadyHeelDistance = _leftReadyAngle == null
+                ? null
+                : pose.pixelDistance(23, 29);
+            _rightReadyHeelDistance = _rightReadyAngle == null
+                ? null
+                : pose.pixelDistance(24, 30);
+          }
           _baselineAngle = angle;
         }
       } else if (!_ready) {
@@ -213,9 +217,10 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
         );
       }
       _angles.add(angle);
+      final previousBest = _bestAngle!;
       _bestAngle = _profile.increasing
-          ? math.max(_bestAngle!, angle)
-          : math.min(_bestAngle!, angle);
+          ? math.max(previousBest, angle)
+          : math.min(previousBest, angle);
       if (reachesTarget) {
         _targetSince ??= time;
         if (time - _targetSince! >= ExerciseRule.targetHoldSeconds) {
@@ -224,6 +229,14 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
       } else {
         _targetSince = null;
       }
+      final returning =
+          (angle - previousBest).abs() >= ExerciseRule.reversalDegrees &&
+          (_profile.increasing ? angle < previousBest : angle > previousBest);
+      stage = returning
+          ? rule.returnStage
+          : _targetReached
+          ? 'TARGET_REACHED'
+          : rule.outwardStage;
       _activeAlerts = _checkForm(pose, angle);
       for (final alert in _activeAlerts) {
         _errorSince[alert] ??= time;
@@ -244,6 +257,10 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
         _shortReturnSince = null;
         _returnSince ??= time;
         if (time - _returnSince! >= ExerciseRule.returnHoldSeconds) {
+          if ((_bestAngle! - _baselineAngle!).abs() < rule.minimumRom) {
+            resetTracking();
+            return _state(landmarks, angle, _setupFeedback);
+          }
           final rep = _finishRep(time);
           final result = _state(landmarks, angle, rep['feedback'] as String);
           result['form'] = rep['form'];
@@ -283,15 +300,74 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
               : 'Move smoothly toward the target angle.'
         : _ready
         ? 'Begin slowly within your comfortable range.'
-        : 'Return to the starting position and keep the joints visible.';
+        : _setupFeedback;
     return _state(landmarks, angle, feedback);
   }
 
-  double? _driver(_Pose pose, bool right) {
+  bool _atRest(double angle) => _profile.increasing
+      ? angle <= _profile.exitAngle
+      : angle >= _profile.exitAngle;
+
+  bool get _lyingExercise => switch (rule.id) {
+    kHeelSlide || kStraightLegRaise || kTerminalKneeExtension => true,
+    _ => false,
+  };
+
+  String get _setupFeedback => switch (rule.id) {
+    kHeelSlide =>
+      'Lie supine on a flat surface with both legs extended relaxed.',
+    kStraightLegRaise =>
+      'Lie flat on back with opposite knee bent and foot flat on the floor.',
+    kTerminalKneeExtension =>
+      'Lie on back with a bolster or rolled towel supporting under the knee.',
+    kSeatedKneeExtension => 'Sit upright in a firm chair with back supported and knees bent at 90 degrees.',
+    _ => 'Stand side-on and keep your working leg visible from hip to heel.',
+  };
+
+  bool _matchesSetup(_Pose pose, bool right) {
+    final shoulder = right ? 12 : 11;
+    final hip = right ? 24 : 23;
+    final knee = right ? 26 : 25;
+    final dx = ((pose.x(shoulder) - pose.x(hip)) * pose.width).abs();
+    final dy = (pose.y(hip) - pose.y(shoulder)) * pose.height;
+    if (_lyingExercise) return dx >= dy.abs() * .85;
+    if (dy <= dx * .65) return false;
+    if (rule.id == kSeatedKneeExtension) {
+      final thighX = ((pose.x(knee) - pose.x(hip)) * pose.width).abs();
+      final thighY = ((pose.y(knee) - pose.y(hip)) * pose.height).abs();
+      return thighX >= thighY * .65;
+    }
+    // The near side is enough if the opposite shoulder is naturally occluded.
+    return !pose.visible(right ? 11 : 12) || pose.view == 'SIDE';
+  }
+
+  double? _readyAngle(_Pose pose, bool right, double? angle) =>
+      angle != null && _atRest(angle) && _matchesSetup(pose, right)
+      ? angle
+      : null;
+
+  double? _observableAngle(_Pose pose, bool right) {
     final shoulder = right ? 12 : 11;
     final hip = right ? 24 : 23;
     final knee = right ? 26 : 25;
     final ankle = right ? 28 : 27;
+    final heel = right ? 30 : 29;
+    if (![
+      shoulder,
+      hip,
+      knee,
+      ankle,
+      if (rule.id == kHeelSlide) heel,
+    ].every(pose.visible)) {
+      return null;
+    }
+    final torsoLength = pose.pixelDistance(shoulder, hip);
+    final minLegSegment = math.max(10.0, torsoLength * .1);
+    if (torsoLength < 20 ||
+        pose.pixelDistance(hip, knee) < minLegSegment ||
+        pose.pixelDistance(knee, ankle) < minLegSegment) {
+      return null;
+    }
     if (rule.id == kStraightLegRaise) {
       return pose.angle3d(shoulder, hip, knee);
     }
@@ -302,7 +378,7 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
 
   void _startRep(_Pose pose, double time, double angle) {
     _active = true;
-    stage = 'DOWN';
+    stage = rule.outwardStage;
     _startedAt = time;
     _bestAngle = angle;
     _targetReached = false;
@@ -318,10 +394,9 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     _errorSince.clear();
     _activeAlerts = [];
     _minimumHeelDistance = double.infinity;
-    _minimumSlideAngle = double.infinity;
-    _slideJudged = false;
-    _slideInsufficient = false;
     final right = _leg == 'Right';
+    _restHeelDistance =
+        (right ? _rightReadyHeelDistance : _leftReadyHeelDistance) ?? 0;
     final hip = right ? 24 : 23;
     final knee = right ? 26 : 25;
     final sh = right ? 12 : 11;
@@ -329,7 +404,7 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     _headY = pose.visible(0) ? pose.y(0) : null;
     _thighAngle = pose.angle2d(sh, hip, knee);
     _heelBaseline.clear();
-    for (final id in [29, 30]) {
+    for (final id in rule.id == kHeelSlide ? [right ? 30 : 29] : [29, 30]) {
       if (pose.visible(id)) _heelBaseline[id] = pose.y(id);
     }
   }
@@ -341,7 +416,6 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     final hip = right ? 24 : 23;
     final knee = right ? 26 : 25;
     final ankle = right ? 28 : 27;
-    final heel = right ? 30 : 29;
     final ear = right ? 8 : 7;
     final view = pose.view;
 
@@ -374,29 +448,10 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     }
 
     if (rule.id == kHeelSlide) {
-      _minimumSlideAngle = math.min(_minimumSlideAngle, angle);
-      if (pose.visible(hip) && pose.visible(heel)) {
-        _minimumHeelDistance = math.min(
-          _minimumHeelDistance,
-          pose.pixelDistance(hip, heel),
-        );
-      }
-      if (!_slideJudged && angle >= _minimumSlideAngle + 15) {
-        _slideJudged = true;
-        final insufficientTravel =
-            _restHeelDistance > 0 &&
-            _minimumHeelDistance.isFinite &&
-            (_restHeelDistance - _minimumHeelDistance) / _restHeelDistance <
-                .25;
-        _slideInsufficient = _minimumSlideAngle > 90 || insufficientTravel;
-        // This is an accumulated travel verdict, so the source records it
-        // once at the turn rather than waiting for another posture sample.
-        if (_slideInsufficient) {
-          _incorrectStep ??= stage;
-          _errors.add('Slide heel further toward your hips');
-        }
-      }
-      if (_slideInsufficient) alerts.add('Slide heel further toward your hips');
+      _minimumHeelDistance = math.min(
+        _minimumHeelDistance,
+        pose.pixelDistance(hip, right ? 30 : 29),
+      );
     } else if (rule.id == kMiniSquat) {
       // The source has a 130° depth target but no excessive-depth check.
       // Keep a small local guard below 120° so reaching 130° stays valid.
@@ -540,6 +595,27 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
         : best <= _profile.target + ExerciseRule.angleMargin;
     final depthReached = _targetReached;
     if (!crossedTarget) _errors.add(_profile.depthAlert);
+    if (rule.id == kHeelSlide && _restHeelDistance > 0) {
+      // Judge travel across the full repetition. A brief reversal before the
+      // final target is reached should not permanently fail the slide.
+      final standardTarget = _Profile.forId(kHeelSlide).target;
+      // Hip-to-heel shortening is nonlinear with knee angle. Scale the
+      // existing travel check to the prescribed target using chord lengths.
+      double chord(double angle) => math.sin(angle * math.pi / 360);
+      final startChord = chord(_baselineAngle!);
+      final standardTravel = math.max(.001, startChord - chord(standardTarget));
+      final prescribedTravel = math.max(
+        0.0,
+        startChord - chord(_profile.target),
+      );
+      final minimumTravel =
+          .25 * math.min(1.0, prescribedTravel / standardTravel);
+      final travel =
+          (_restHeelDistance - _minimumHeelDistance) / _restHeelDistance;
+      if (travel < minimumTravel) {
+        _errors.add('Slide heel further toward your hips');
+      }
+    }
     if (crossedTarget && !depthReached) {
       _errors.add(
         'Target angle was not held. Reach the shown target before returning.',
@@ -642,7 +718,7 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     _errorSince.clear();
     _activeAlerts = [];
     _incorrectStep = null;
-    stage = 'UP';
+    stage = 'POSITIONING';
     return rep;
   }
 

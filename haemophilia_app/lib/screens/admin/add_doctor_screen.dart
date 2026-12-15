@@ -1,5 +1,3 @@
-import '../../services/local_test_config.dart';
-
 import 'package:flutter/material.dart';
 
 import '../../services/admin_service.dart';
@@ -28,10 +26,7 @@ class _AddDoctorScreenState extends State<AddDoctorScreen> {
     ])
       key: TextEditingController(),
   };
-  late final String _requestId = LocalTestConfig.database
-      .collection('adminAudit')
-      .doc()
-      .id;
+  late final _adminService = AdminService();
   bool _saving = false;
   String? _error;
   @override
@@ -49,12 +44,11 @@ class _AddDoctorScreenState extends State<AddDoctorScreen> {
       _error = null;
     });
     try {
-      await AdminService().createDoctor({
+      await _adminService.createDoctor({
         for (final field in _fields.entries)
           field.key: field.key == 'password'
               ? field.value.text
               : field.value.text.trim(),
-        'requestId': _requestId,
       });
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

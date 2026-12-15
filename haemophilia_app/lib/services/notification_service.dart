@@ -1,4 +1,5 @@
 import '../utils/app_localizations.dart';
+import '../utils/schedule_utils.dart';
 import '../screens/support/help_screen.dart';
 
 import 'dart:async';
@@ -330,9 +331,30 @@ class NotificationService {
         });
         break;
       case 'session_assigned':
+      case 'session_expiring':
       case 'assignment':
         if (account['role'] != 'patient' ||
             data['patientId'] != currentUser.uid) {
+          return;
+        }
+        if (type == 'session_expiring') {
+          try {
+            final current =
+                (await _firestore
+                        .collection('exerciseAssignments')
+                        .doc(currentUser.uid)
+                        .get())
+                    .data();
+            if (current == null ||
+                assignmentKey(current) != data['assignmentKey'] ||
+                !assignmentAvailable(current, DateTime.now())) {
+              return;
+            }
+          } catch (_) {
+            return;
+          }
+        }
+        if (!navContext.mounted || _auth.currentUser?.uid != currentUser.uid) {
           return;
         }
         Navigator.push(

@@ -14,13 +14,16 @@ class LocalPoseService {
   Future<void> initialize(String exercise) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       throw StateError(
-        'On-device exercise tracking currently requires an Android phone.',
+        'Live exercise tracking needs the Android app or the web app in Safari/Chrome.',
       );
     }
     final id = normalizeExerciseId(exercise);
     await _channel.invokeMethod<void>('initialize', {
       'worldPose':
-          id == kElbowFlexionExtension || id == kShoulderRotation,
+          id == kElbowFlexionExtension ||
+          id == kShoulderRotation ||
+          id == kAssistedElbowFlexionV5,
+      'temporalPose': id == kShoulderRotation || id == kAssistedElbowFlexionV5,
       'sideways': [
         kHeelSlide,
         kStraightLegRaise,
@@ -65,8 +68,29 @@ class LocalPoseService {
     }
   }
 
-  Future<Uint8List?> reviewImage() =>
-      _channel.invokeMethod<Uint8List>('reviewImage');
+  Future<Uint8List?> reviewImage() async {
+    try {
+      return await _channel
+          .invokeMethod<Uint8List>('reviewImage')
+          .timeout(const Duration(milliseconds: 300), onTimeout: () => null);
+    } on PlatformException catch (e) {
+      debugPrint('Exercise review image unavailable: ${e.code}');
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<void> keepScreenOn(bool enabled) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<void>('keepScreenOn', enabled);
+    } on PlatformException catch (e) {
+      debugPrint('Exercise screen wake setting: ${e.code}');
+    } on MissingPluginException {
+      // Tests and unsupported Android hosts can still run tracking without it.
+    }
+  }
 
   /// Clean, downscaled JPEG of the latest analysed frame. Encoding runs on a
   /// low-priority native thread, so this never delays pose detection.

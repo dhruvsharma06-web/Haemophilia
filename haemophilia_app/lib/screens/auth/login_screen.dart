@@ -82,8 +82,8 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (e) {
       if (mounted) {
         _showError(
-          e.toString().contains('plugin') || e.toString().contains('channel')
-              ? tr('Google Sign-In is not available on this device.')
+          e is StateError
+              ? tr(e.message.toString())
               : e.toString().replaceFirst('Exception: ', ''),
         );
       }
@@ -116,6 +116,9 @@ class _LoginScreenState extends State<LoginScreen> {
                   TextField(
                     controller: emailController,
                     keyboardType: TextInputType.emailAddress,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    autofillHints: const [AutofillHints.email],
                     decoration: InputDecoration(
                       labelText: tr('Email Address'),
                       prefixIcon: const Icon(Icons.email_outlined),
@@ -171,9 +174,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             setDialogState(() => sending = false);
                             if (mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(authErrorMessage(e)),
-                                ),
+                                SnackBar(content: Text(authErrorMessage(e))),
                               );
                             }
                           }
@@ -296,6 +297,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           TextField(
                             controller: _emailController,
                             keyboardType: TextInputType.emailAddress,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            autofillHints: const [AutofillHints.email],
                             textInputAction: TextInputAction.next,
                             decoration: InputDecoration(
                               labelText: tr('Email Address'),
@@ -310,6 +314,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           TextField(
                             controller: _passwordController,
                             obscureText: _obscurePassword,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            autofillHints: const [AutofillHints.password],
                             onSubmitted: (_) {
                               if (!_loading) _login();
                             },

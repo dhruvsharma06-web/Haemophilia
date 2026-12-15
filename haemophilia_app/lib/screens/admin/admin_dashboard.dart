@@ -1,4 +1,6 @@
 import '../../widgets/app_text.dart';
+import '../../widgets/doctor_documents.dart';
+import '../../utils/admin_account_policy.dart';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -25,8 +27,10 @@ class AdminDashboard extends StatefulWidget {
 }
 
 class _AdminDashboardState extends State<AdminDashboard> {
+  late final _usersStream = ClinicalDataService().watchAllUsers();
   bool _isLoggingOut = false;
   int _section = 0;
+  String _userFilter = 'all';
 
   Future<void> _logout() async {
     if (_isLoggingOut) return;
@@ -131,9 +135,18 @@ class _AdminDashboardState extends State<AdminDashboard> {
         ],
       ),
       bottomNavigationBar: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: service.watchAllUsers(),
+        stream: _usersStream,
         builder: (context, snapshot) {
           final pending = snapshot.data?.docs.where(_isNewPatient).length ?? 0;
+          final pendingDoctors =
+              snapshot.data?.docs
+                  .where(
+                    (doc) =>
+                        countsAsActiveUser(doc.data()) &&
+                        matchesUserFilter(doc.data(), 'pending_doctor'),
+                  )
+                  .length ??
+              0;
           return NavigationBar(
             selectedIndex: _section,
             onDestinationSelected: (value) => setState(() => _section = value),
@@ -151,11 +164,31 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 label: tr('Manage Users'),
               ),
               NavigationDestination(
-                icon: const Icon(Icons.how_to_reg),
+                icon: Badge(
+                  backgroundColor: Colors.red,
+                  textColor: Colors.white,
+                  isLabelVisible: pendingDoctors > 0,
+                  label: Text(pendingDoctors > 99 ? '99+' : '$pendingDoctors'),
+                  child: const Icon(Icons.how_to_reg),
+                ),
                 label: tr('Doctor approvals'),
               ),
               NavigationDestination(
-                icon: const Icon(Icons.support_agent),
+                icon: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                  stream: service.watchSupportTickets(),
+                  builder: (context, tickets) {
+                    final count =
+                        tickets.data?.docs
+                            .where((d) => !ticketResolved(d.data()))
+                            .length ??
+                        0;
+                    return Badge(
+                      isLabelVisible: count > 0,
+                      label: Text(count > 99 ? '99+' : '$count'),
+                      child: const Icon(Icons.support_agent),
+                    );
+                  },
+                ),
                 label: tr('Grievances'),
               ),
             ],
@@ -165,7 +198,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
       body: _section == 3
           ? const HelpScreen(admin: true)
           : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: service.watchAllUsers(),
+              stream: _usersStream,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   return Center(
@@ -194,18 +227,18 @@ class _AdminDashboardState extends State<AdminDashboard> {
                     ? allDocs
                           .where(
                             (doc) =>
-                                doc.data()['accountActive'] != false &&
-                                (doc.data()['role'] == 'pending_doctor' ||
-                                    (doc.data()['role'] == 'doctor' &&
-                                        doc.data()['isApproved'] == false)),
+                                countsAsActiveUser(doc.data()) &&
+                                matchesUserFilter(doc.data(), 'pending_doctor'),
                           )
                           .toList()
                     : allDocs
                           .where(
-                            (doc) => ![
-                              'rejected',
-                              'removed',
-                            ].contains(doc.data()['status']),
+                            (doc) =>
+                                ![
+                                  'rejected',
+                                  'removed',
+                                ].contains(doc.data()['status']) &&
+                                matchesUserFilter(doc.data(), _userFilter),
                           )
                           .toList();
                 if (_section == 0) {
@@ -214,12 +247,9 @@ class _AdminDashboardState extends State<AdminDashboard> {
                         _createdAt(b.data()).compareTo(_createdAt(a.data())),
                   );
                 }
-                final doctors = allDocs
-                    .where((doc) => doc.data()['role'] == 'doctor')
-                    .length;
-                final patients = allDocs
-                    .where((doc) => doc.data()['role'] == 'patient')
-                    .length;
+                final counts = adminUserCounts(
+                  allDocs.map((doc) => doc.data()),
+                );
 
                 return ListView(
                   padding: const EdgeInsets.fromLTRB(20, 10, 20, 32),
@@ -236,17 +266,17 @@ class _AdminDashboardState extends State<AdminDashboard> {
                         final metrics = [
                           _Metric(
                             tr('Doctors'),
-                            '$doctors',
+                            '${counts.doctors}',
                             Icons.medical_services_outlined,
                           ),
                           _Metric(
                             tr('Patients'),
-                            '$patients',
+                            '${counts.patients}',
                             Icons.people_outline,
                           ),
                           _Metric(
                             tr('Total Users'),
-                            '${allDocs.length}',
+                            '${counts.total}',
                             Icons.groups_outlined,
                           ),
                         ];
@@ -280,6 +310,13 @@ class _AdminDashboardState extends State<AdminDashboard> {
                         );
                       },
                     ),
+                    const SizedBox(height: 8),
+                    Text(
+                      tr(
+                        'Doctors are counted after approval. Total Users includes all active accounts, including admins and pending doctors.',
+                      ),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
                     const SizedBox(height: 28),
                     Text(
                       tr(
@@ -306,6 +343,28 @@ class _AdminDashboardState extends State<AdminDashboard> {
                       style: TextStyle(color: Colors.grey.shade600),
                     ),
                     const SizedBox(height: 14),
+                    if (_section == 1) ...[
+                      DropdownButtonFormField<String>(
+                        initialValue: _userFilter,
+                        decoration: InputDecoration(
+                          labelText: tr('Filter users'),
+                        ),
+                        items: userFilters.entries
+                            .map(
+                              (entry) => DropdownMenuItem(
+                                value: entry.key,
+                                child: Text(tr(entry.value)),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) {
+                          if (value != null) {
+                            setState(() => _userFilter = value);
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                     if (docs.isEmpty)
                       _Empty(
                         message: _section == 0
@@ -330,10 +389,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
 
 bool _isNewPatient(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
   final data = doc.data();
-  final doctorId = data['doctorId']?.toString().trim();
-  return data['role'] == 'patient' &&
-      data['accountActive'] != false &&
-      (doctorId == null || doctorId.isEmpty);
+  return countsAsActiveUser(data) && matchesUserFilter(data, 'pending_patient');
 }
 
 DateTime _createdAt(Map<String, dynamic> data) =>
@@ -613,7 +669,7 @@ class _UserCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Text(
-                      tr(role),
+                      tr(managedRoleLabel(role)),
                       style: TextStyle(
                         fontSize: 9,
                         fontWeight: FontWeight.w700,
@@ -719,16 +775,13 @@ class _UserCard extends StatelessWidget {
                         initialValue: role,
                         decoration: InputDecoration(labelText: tr('Role')),
                         items:
-                            const [
-                                  'patient',
-                                  'pending_doctor',
-                                  'doctor',
-                                  'admin',
-                                ]
+                            allowedManagedRoles(
+                                  data['role']?.toString() ?? 'patient',
+                                )
                                 .map(
                                   (value) => DropdownMenuItem<String>(
                                     value: value,
-                                    child: Text(tr(value)),
+                                    child: Text(tr(managedRoleLabel(value))),
                                   ),
                                 )
                                 .toList(),
@@ -766,6 +819,8 @@ class _UserCard extends StatelessWidget {
                         AppText(
                           '${tr('Hospital / Clinic')}: ${data['hospital']}',
                         ),
+                      if (role == 'doctor' || role == 'pending_doctor')
+                        DoctorDocuments(userId: doc.id, data: data),
                       if (role == 'patient') PatientScreeningCard(data: data),
                       const SizedBox(height: 14),
                       if (role == 'patient')
@@ -924,6 +979,8 @@ class _UserCard extends StatelessWidget {
                 'hospital',
               ])
                 Text(doc.data()[field]?.toString() ?? tr('Not available')),
+              const SizedBox(height: 12),
+              DoctorDocuments(userId: doc.id, data: doc.data()),
             ],
           ),
         ),

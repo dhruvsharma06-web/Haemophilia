@@ -139,7 +139,9 @@ class _AssignExercisesScreenState extends State<AssignExercisesScreen> {
             contentPadding: EdgeInsets.zero,
             title: Text(tr('Assign now')),
             subtitle: Text(
-              tr('Available for 1 hour from the scheduled start time.'),
+              tr(
+                'Patients can start within 24 hours or before the next scheduled session opens. They have 1 hour to finish after starting.',
+              ),
             ),
             value: _assignNow && _editingScheduleId == null,
             onChanged: _saving || _editingScheduleId != null
@@ -773,14 +775,6 @@ class _AssignExercisesScreenState extends State<AssignExercisesScreen> {
                           ),
                         ),
                       ],
-                      if (exercise == kAssistedElbowFlexionV5)
-                        Text(
-                          tr('Experimental model'),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Colors.amber.shade900,
-                          ),
-                        ),
                     ],
                   ),
                 ),

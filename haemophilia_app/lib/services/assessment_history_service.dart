@@ -1,5 +1,6 @@
 import 'local_test_config.dart';
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'session_lifecycle_service.dart';
@@ -223,9 +224,22 @@ class AssessmentHistoryService {
       'assessment_errors/$uid/$sessionId/rep_$safeRep.jpg',
     );
 
-    await ref.putData(bytes, SettableMetadata(contentType: 'image/jpeg'));
-
-    return ref.getDownloadURL();
+    final upload = ref.putData(
+      bytes,
+      SettableMetadata(contentType: 'image/jpeg'),
+    );
+    try {
+      await upload.timeout(const Duration(seconds: 4));
+    } on TimeoutException {
+      unawaited(
+        upload.cancel().catchError((Object error) {
+          debugPrint('Could not cancel the exercise review upload.');
+          return false;
+        }),
+      );
+      rethrow;
+    }
+    return ref.getDownloadURL().timeout(const Duration(seconds: 2));
   }
 
   double? _number(dynamic value) {

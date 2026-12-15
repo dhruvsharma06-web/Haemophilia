@@ -2,6 +2,29 @@ import 'package:flutter/material.dart';
 
 import 'app_localizations.dart';
 
+/// Patient-facing labels; engine stage identifiers stay unchanged.
+String movementStageLabel(String stage) => tr(
+  const {
+        'POSITIONING': 'Get ready',
+        'CENTRE': 'Ready',
+        'READY': 'Ready',
+        'BENDING': 'Bending',
+        'FLEXING': 'Bending',
+        'EXTENDING': 'Straightening',
+        'ROTATING_OUT': 'Moving',
+        'ROTATING_IN': 'Returning',
+        'RETURNING': 'Returning',
+        'BACK_TO_CENTRE': 'Return to start',
+        'NEED_CENTRE': 'Return to start',
+        'OUT': 'Return to start',
+        'TARGET_REACHED': 'Target held',
+        'RAISING': 'Raising',
+        'LOWERING': 'Lowering',
+        'RISING': 'Standing up',
+      }[stage.toUpperCase()] ??
+      stage,
+);
+
 // Canonical exercise identifiers - Upper Body (existing)
 const String kAssistedShoulderFlexion = 'assisted_shoulder_flexion';
 const String kShoulderRotation = 'shoulder_rotation';
@@ -227,6 +250,29 @@ String normalizeExerciseId(String? exercise) {
   }
 
   return normalized;
+}
+
+/// Match resumed counts by exercise ID, including aliases from older plans.
+List<Map<String, dynamic>> alignAssignedExerciseProgress(
+  List<Map<String, dynamic>> exercises,
+  List<Map<String, dynamic>>? saved,
+) {
+  final savedById = {
+    for (final row in saved ?? const <Map<String, dynamic>>[])
+      normalizeExerciseId(row['exercise']?.toString()): row,
+  };
+  return [
+    for (final exercise in exercises)
+      {
+        'completedCorrectReps': 0,
+        'completedTotalReps': 0,
+        'status': 'pending',
+        ...?savedById[normalizeExerciseId(exercise['exercise']?.toString())],
+        'exercise': exercise['exercise'],
+        'name': getExerciseDisplayName(exercise['exercise']?.toString()),
+        'targetCorrectReps': exercise['targetCorrectReps'],
+      },
+  ];
 }
 
 /// Returns true if an exercise is an unlisted fallback without a demonstration.

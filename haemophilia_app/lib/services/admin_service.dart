@@ -1,52 +1,154 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart';
 
-import 'dart:convert';
-
+import '../utils/admin_account_policy.dart';
+import 'auth_service.dart';
 import 'local_test_config.dart';
 
 class AdminService {
   final _db = LocalTestConfig.database;
+  ({String actor, String email, String uid})? _pendingDoctor;
 
   Future<void> createDoctor(Map<String, String> details) async {
-    if (LocalTestConfig.enabled) {
+    final admin = LocalTestConfig.auth.currentUser;
+    if (admin == null) throw StateError('Please sign in.');
+    final users = _db.collection('users');
+    final profile =
+        (await users
+                .doc(admin.uid)
+                .get(const GetOptions(source: Source.server)))
+            .data();
+    if (profile == null ||
+        profile['role'] != 'admin' ||
+        !countsAsActiveUser(profile)) {
+      throw StateError('Administrator access required.');
+    }
+    final authTime = await AuthService.authTimeOf(admin);
+    final validAfter = profile['sessionValidAfter'];
+    if (authTime == null || (validAfter is num && authTime < validAfter)) {
+      throw StateError('Your sign-in has expired. Please sign in again.');
+    }
+
+    final email = details['email']!.trim().toLowerCase();
+    final pending = _pendingDoctor;
+    if (pending != null &&
+        (pending.email != email || pending.actor != admin.uid)) {
       throw StateError(
-        'In local tests, register a doctor through Doctor registration and approve the application. Server account creation is not running locally.',
+        'Finish saving the previous doctor account before creating another.',
       );
     }
-    final user = LocalTestConfig.auth.currentUser;
-    if (user == null) throw StateError('Please sign in.');
-    final token = await user.getIdToken();
-    final project = Firebase.app().options.projectId;
-    final response = await http
-        .post(
-          Uri.parse(
-            'https://us-central1-$project.cloudfunctions.net/create_doctor_account',
-          ),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-          body: jsonEncode({'data': details}),
-        )
-        .timeout(const Duration(seconds: 30));
-    if (response.statusCode == 404) {
-      throw StateError(
-        'Doctor account creation is currently unavailable. Please contact support.',
-      );
-    }
-    Map<String, dynamic> decoded;
+    final audit = _db.collection('adminAudit');
+    // Account creation signs the new user into this temporary Auth instance.
+    // Firestore continues to use the original administrator session.
+    final isolatedApp = await Firebase.initializeApp(
+      name: 'doctor-registration-${audit.doc().id}',
+      options: LocalTestConfig.app.options,
+    );
     try {
-      decoded = jsonDecode(response.body) as Map<String, dynamic>;
-    } catch (_) {
-      throw StateError('Could not save. Please try again.');
-    }
-    if (response.statusCode != 200 || decoded['error'] != null) {
-      throw StateError(
-        (decoded['error'] as Map?)?['message']?.toString() ??
-            'Could not save. Please try again.',
-      );
+      final auth = FirebaseAuth.instanceFor(app: isolatedApp);
+      if (LocalTestConfig.enabled) {
+        await auth.useAuthEmulator(LocalTestConfig.host, 9099);
+      }
+      if (kIsWeb) await auth.setPersistence(Persistence.NONE);
+      final password = details['password']!;
+      final credential = pending == null
+          ? await auth.createUserWithEmailAndPassword(
+              email: email,
+              password: password,
+            )
+          : await auth.signInWithEmailAndPassword(
+              email: email,
+              password: password,
+            );
+      final uid = credential.user?.uid;
+      if (uid == null || (pending != null && uid != pending.uid)) {
+        throw StateError(
+          'Could not confirm the doctor account. Please check the initial password.',
+        );
+      }
+      // Keep the UID across retries in this form if Firestore's response is lost.
+      _pendingDoctor = (actor: admin.uid, email: email, uid: uid);
+      final doctorRef = users.doc(uid);
+      final auditRef = audit.doc('create_$uid');
+      await _db.runTransaction((transaction) async {
+        final doctor = (await transaction.get(doctorRef)).data();
+        if (doctor != null) {
+          final created = (await transaction.get(auditRef)).data();
+          if (created?['actorId'] == admin.uid &&
+              doctor['email'] == email &&
+              doctor['role'] == 'doctor' &&
+              doctor['isApproved'] == true &&
+              countsAsActiveUser(doctor)) {
+            return;
+          }
+          throw StateError(
+            'An account already exists with this email address.',
+          );
+        }
+        transaction.set(doctorRef, {
+          for (final key in [
+            'name',
+            'phoneNumber',
+            'registrationNumber',
+            'qualification',
+            'specialization',
+            'hospital',
+          ])
+            key: details[key]!.trim(),
+          'uid': uid,
+          'email': email,
+          'role': 'doctor',
+          'isApproved': true,
+          'accountActive': true,
+          'status': 'approved',
+          'createdBy': admin.uid,
+          'approvedBy': admin.uid,
+          'createdAt': FieldValue.serverTimestamp(),
+          'approvalUpdatedAt': FieldValue.serverTimestamp(),
+        });
+        transaction.set(auditRef, {
+          'actorId': admin.uid,
+          'userId': uid,
+          'action': 'create_doctor',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      });
+      _pendingDoctor = null;
+    } on FirebaseAuthException catch (error) {
+      if (error.code == 'email-already-in-use') {
+        throw StateError('An account already exists with this email address.');
+      }
+      if (error.code == 'weak-password') {
+        throw StateError('Please choose a stronger password.');
+      }
+      if (pending != null &&
+          [
+            'invalid-credential',
+            'wrong-password',
+            'invalid-login-credentials',
+          ].contains(error.code)) {
+        throw StateError(
+          'Could not confirm the doctor account. Please check the initial password.',
+        );
+      }
+      rethrow;
+    } on FirebaseException {
+      if (_pendingDoctor != null) {
+        throw StateError(
+          'The login was created, but the profile save could not be confirmed. Keep this form open and retry with the same email and password.',
+        );
+      }
+      rethrow;
+    } finally {
+      try {
+        await isolatedApp.delete();
+      } on FirebaseException catch (error) {
+        debugPrint(
+          'Could not close doctor registration session: ${error.code}',
+        );
+      }
     }
   }
 
@@ -78,6 +180,10 @@ class AdminService {
         throw StateError(
           'Your own administrator account cannot be changed here.',
         );
+      }
+      if (!allowedManagedRoles(userDoc.data()?['role']?.toString() ?? '')
+          .contains(role)) {
+        throw StateError('Account type cannot be changed.');
       }
       if (doctorId != null) {
         final doctor = await tx.get(_db.collection('users').doc(doctorId));

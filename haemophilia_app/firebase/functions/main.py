@@ -14,7 +14,7 @@ from retrying_trigger import retrying_firestore_trigger
 from firebase_admin import initialize_app, firestore, messaging, auth
 from firebase_functions import firestore_fn, scheduler_fn, https_fn
 from google.cloud.firestore_v1.base_query import FieldFilter
-from workflow import activation_decision, notification_copy, build_session_report, notification_is_current, session_expiry, assignment_key, password_problem, reminder_due, reminder_is_current, REMINDER_LEAD
+from workflow import activation_decision, notification_copy, build_session_report, notification_is_current, session_expiry, assignment_key, password_problem, reminder_due, reminder_is_current, assignment_expiring, OPEN_ASSIGNMENT_STATUSES, REMINDER_LEAD
 
 try:
     # The VM worker initializes the same SDK first with its attached identity.
@@ -82,7 +82,7 @@ def create_doctor_account(request: https_fn.CallableRequest) -> dict:
 @scheduler_fn.on_schedule(schedule='every 1 minutes', retry_count=3)
 def activate_scheduled_sessions(event: scheduler_fn.ScheduledEvent) -> None:
     now = datetime.now(timezone.utc)
-    current = _db().collection('exerciseAssignments').where(filter=FieldFilter('status', 'in', ['assigned', 'active', 'in_progress', 'paused'])).stream()
+    current = _db().collection('exerciseAssignments').where(filter=FieldFilter('status', 'in', list(OPEN_ASSIGNMENT_STATUSES))).stream()
     for snapshot in current:
         _expire_assignment(_db().transaction(), snapshot.reference, now)
     # Stream all due occurrences: paused patients must not starve later patients.
@@ -133,10 +133,13 @@ def _remind(transaction, ref, now):
 @firestore.transactional
 def _expire_assignment(transaction, ref, now):
     assignment = ref.get(transaction=transaction).to_dict()
-    if not assignment or assignment.get('status') not in ('assigned', 'active', 'in_progress', 'paused'):
+    if not assignment or assignment.get('status') not in OPEN_ASSIGNMENT_STATUSES:
         return
-    expiry = session_expiry(assignment)
+    next_schedule = _next_schedule(transaction, assignment)
+    expiry = session_expiry(assignment, next_schedule[0] if next_schedule else None)
     if expiry is not None and expiry > now:
+        if assignment_expiring(assignment, now):
+            _queue_expiry_reminder(transaction, ref.id, assignment, now)
         return
     key = assignment_key(assignment)
     archive_ref = ref.collection('archive').document(key)
@@ -156,6 +159,57 @@ def _expire_assignment(transaction, ref, now):
         transaction.update(schedule_ref, {'status': 'expired', 'updatedAt': firestore.SERVER_TIMESTAMP})
 
 
+def _next_schedule(transaction, data):
+    if data.get('sessionPolicy') != 2 or data.get('startedAt') is not None:
+        return None
+    start = data.get('scheduledAt') or data.get('createdAt')
+    cutoff = session_expiry(data)
+    if not start or not cutoff or not data.get('doctorId') or not data.get('patientId'):
+        return None
+    query = _db().collection('exerciseSchedules') \
+        .where(filter=FieldFilter('patientId', '==', data['patientId'])) \
+        .where(filter=FieldFilter('doctorId', '==', data['doctorId']))
+    candidates = []
+    for snapshot in query.stream(transaction=transaction):
+        candidate = snapshot.to_dict()
+        opening = candidate.get('scheduledAt')
+        if opening is not None and start < opening < cutoff:
+            candidates.append((opening, snapshot.id, candidate))
+    for opening, schedule_id, candidate in sorted(candidates):
+        if candidate.get('status') in ('activated', 'completed', 'expired', 'missed'):
+            return opening, schedule_id
+        if candidate.get('status') == 'scheduled':
+            if not candidate.get('managedSeries'):
+                return opening, schedule_id
+            series = _db().collection('exerciseScheduleSeries').document(candidate['seriesId']).get(transaction=transaction).to_dict()
+            if series and series.get('status') == 'ready':
+                return opening, schedule_id
+    return None
+
+
+def _queue_expiry_reminder(transaction, patient_id, assignment, now):
+    doctor_id = assignment.get('doctorId')
+    if not doctor_id or assignment.get('patientId', patient_id) != patient_id:
+        return
+    key = assignment_key(assignment)
+    patient_ref = _db().collection('users').document(patient_id)
+    reminder_id = 'expiry_' + hashlib.sha256(key.encode()).hexdigest()
+    notification_ref = patient_ref.collection('notifications').document(reminder_id)
+    if notification_ref.get(transaction=transaction).exists:
+        return
+    patient = patient_ref.get(transaction=transaction).to_dict()
+    doctor = _db().collection('users').document(doctor_id).get(transaction=transaction).to_dict()
+    data = {'type': 'session_expiring', 'patientId': patient_id,
+            'doctorId': doctor_id, 'assignmentKey': key}
+    if not notification_is_current(data, patient_id, patient, doctor, assignment, now):
+        return
+    title, body = notification_copy('session_expiring', patient.get('language', 'en'))
+    transaction.create(notification_ref, {
+        'title': title, 'body': body, 'read': False, 'senderId': doctor_id,
+        'createdAt': firestore.SERVER_TIMESTAMP, 'data': data,
+    })
+
+
 @firestore.transactional
 def _activate(transaction, ref, now):
     schedule = ref.get(transaction=transaction).to_dict()
@@ -167,13 +221,18 @@ def _activate(transaction, ref, now):
     doctor = _db().collection('users').document(doctor_id).get(transaction=transaction).to_dict()
     assignment_ref = _db().collection('exerciseAssignments').document(patient_id)
     assignment = assignment_ref.get(transaction=transaction).to_dict()
-    decision = activation_decision(schedule, patient, doctor, assignment, now)
     if schedule.get('managedSeries'):
         series = _db().collection('exerciseScheduleSeries').document(schedule['seriesId']).get(transaction=transaction).to_dict()
         if not series or series.get('status') == 'cancelled':
-            decision = 'cancelled'
-        elif series.get('status') != 'ready' and decision in ('activate', 'wait'):
+            transaction.update(ref, {'status': 'cancelled', 'updatedAt': firestore.SERVER_TIMESTAMP})
             return
+        if series.get('status') != 'ready':
+            return
+    next_schedule = _next_schedule(transaction, schedule)
+    assignment_next = _next_schedule(transaction, assignment) if assignment else None
+    decision = activation_decision(schedule, patient, doctor, assignment, now,
+                                   next_start=next_schedule[0] if next_schedule else None,
+                                   assignment_next_start=assignment_next[0] if assignment_next else None)
     if decision in ('ignore', 'wait'):
         return
     if decision != 'activate':
@@ -189,6 +248,8 @@ def _activate(transaction, ref, now):
         'sessionName': schedule['sessionName'], 'exercises': exercises,
         'exerciseProgress': schedule['exerciseProgress'], 'status': 'assigned',
         'scheduledAt': schedule['scheduledAt'], 'expiresAt': session_expiry(schedule),
+        **({'sessionPolicy': 2} if schedule.get('sessionPolicy') == 2 else {}),
+        **({'nextScheduleId': next_schedule[1]} if next_schedule else {}),
         'currentExerciseIndex': 0, 'currentExercise': exercises[0]['exercise'],
         'completedCorrectReps': 0, 'totalCompletedReps': 0, 'progressPercentage': 0.0,
         'createdAt': firestore.SERVER_TIMESTAMP, 'lastUpdatedAt': firestore.SERVER_TIMESTAMP,
@@ -236,7 +297,7 @@ def dispatch_notification(event: firestore_fn.Event[firestore_fn.DocumentSnapsho
             if user.get('role') != 'admin' or not patient or patient.get('role') != 'patient' or patient.get('doctorId') or patient.get('accountActive') is False:
                 notification_ref.update({'pushStatus': 'obsolete', 'read': True})
                 return
-        if data.get('type') in ('new_message', 'session_assigned', 'session_completed'):
+        if data.get('type') in ('new_message', 'session_assigned', 'session_expiring', 'session_completed'):
             patient_id, doctor_id = data.get('patientId'), data.get('doctorId')
             patient = _db().collection('users').document(patient_id).get().to_dict() if patient_id else None
             doctor = _db().collection('users').document(doctor_id).get().to_dict() if doctor_id else None
@@ -257,7 +318,7 @@ def dispatch_notification(event: firestore_fn.Event[firestore_fn.DocumentSnapsho
         ttl = timedelta(days=1)
         if data.get('type') == 'session_reminder':
             ttl = max(timedelta(seconds=1), schedule['scheduledAt'] - now)
-        if data.get('type') == 'session_assigned':
+        if data.get('type') in ('session_assigned', 'session_expiring'):
             ttl = max(timedelta(seconds=1), session_expiry(assignment) - now)
         failures = False
         invalid_tokens = []
