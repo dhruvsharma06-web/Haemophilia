@@ -14,8 +14,10 @@ Future<void> showExerciseDemoDialog(
   BuildContext context, {
   required String exerciseName,
   ExerciseRule? ruleOverride,
+  String? side,
 }) async {
   final config = ExerciseDemoRegistry.get(exerciseName);
+  final sideLabel = ExerciseSide.activeLabel(exerciseName, side);
 
   await showDialog<void>(
     context: context,
@@ -77,6 +79,17 @@ Future<void> showExerciseDemoDialog(
                               ],
                             ],
                           ),
+                          if (sideLabel != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '${tr('Side')}: ${tr(sideLabel)}',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: Color(0xFF0284C7),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 2),
                           Text(
                             tr('How to perform this exercise'),
@@ -118,6 +131,7 @@ Future<void> showExerciseDemoDialog(
                       ExerciseThresholds(
                         exercise: exerciseName,
                         ruleOverride: ruleOverride,
+                        side: side,
                         dark: isDark,
                         compact: true,
                       ),

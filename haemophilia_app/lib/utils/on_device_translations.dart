@@ -128,6 +128,64 @@ const onDeviceHindi = <String, String>{
   'RETURN': 'वापसी',
   'MOVEMENT SCORE': 'गतिविधि स्कोर',
   'Both arms': 'दोनों हाथ',
+  // Single-side exercise mode (doctor choice and patient display).
+  'Side': 'पक्ष',
+  'Left arm': 'बायां हाथ',
+  'Right arm': 'दायां हाथ',
+  'Left arm only': 'केवल बायां हाथ',
+  'Right arm only': 'केवल दायां हाथ',
+  'Alternate arms': 'दोनों हाथ बारी-बारी से',
+  'Left leg': 'बायां पैर',
+  'Right leg': 'दायां पैर',
+  'Either leg (auto)': 'कोई भी पैर (स्वचालित)',
+  // Single-side engine feedback.
+  'Bend your left elbow within your comfortable range.':
+      'अपनी बाईं कोहनी को अपनी आरामदायक सीमा में मोड़ें।',
+  'Bend your right elbow within your comfortable range.':
+      'अपनी दाईं कोहनी को अपनी आरामदायक सीमा में मोड़ें।',
+  'Hold your left elbow at its candidate flexion reference.':
+      'अपनी बाईं कोहनी को दिखाए गए मोड़ के लक्ष्य पर थोड़ा रोकें।',
+  'Hold your right elbow at its candidate flexion reference.':
+      'अपनी दाईं कोहनी को दिखाए गए मोड़ के लक्ष्य पर थोड़ा रोकें।',
+  'Return your left elbow to its starting extension.':
+      'अपनी बाईं कोहनी को उसकी शुरुआती सीधी स्थिति में लौटाएं।',
+  'Return your right elbow to its starting extension.':
+      'अपनी दाईं कोहनी को उसकी शुरुआती सीधी स्थिति में लौटाएं।',
+  'Hold your left elbow extended to establish a starting position.':
+      'शुरुआती स्थिति तय करने के लिए अपनी बाईं कोहनी सीधी रखकर स्थिर रहें।',
+  'Hold your right elbow extended to establish a starting position.':
+      'शुरुआती स्थिति तय करने के लिए अपनी दाईं कोहनी सीधी रखकर स्थिर रहें।',
+  'Left elbow candidate target held and return completed.':
+      'बाईं कोहनी दिखाए गए लक्ष्य पर रुकी और शुरुआती स्थिति में वापस लौटी।',
+  'Right elbow candidate target held and return completed.':
+      'दाईं कोहनी दिखाए गए लक्ष्य पर रुकी और शुरुआती स्थिति में वापस लौटी।',
+  'Show your left shoulder, elbow and wrist clearly to the camera.':
+      'अपना बायां कंधा, कोहनी और कलाई कैमरे में स्पष्ट दिखाएं।',
+  'Show your right shoulder, elbow and wrist clearly to the camera.':
+      'अपना दायां कंधा, कोहनी और कलाई कैमरे में स्पष्ट दिखाएं।',
+  'Movement timed out. Hold your left elbow extended to restart.':
+      'समय समाप्त हो गया। फिर से शुरू करने के लिए अपनी बाईं कोहनी सीधी रखें।',
+  'Movement timed out. Hold your right elbow extended to restart.':
+      'समय समाप्त हो गया। फिर से शुरू करने के लिए अपनी दाईं कोहनी सीधी रखें।',
+  'Use your left arm for this exercise.':
+      'इस व्यायाम के लिए अपने बाएं हाथ का उपयोग करें।',
+  'Use your right arm for this exercise.':
+      'इस व्यायाम के लिए अपने दाएं हाथ का उपयोग करें।',
+  'Show your left leg clearly, then return to the starting position.':
+      'अपना बायां पैर कैमरे में स्पष्ट दिखाएं, फिर शुरुआती स्थिति में लौटें।',
+  'Show your right leg clearly, then return to the starting position.':
+      'अपना दायां पैर कैमरे में स्पष्ट दिखाएं, फिर शुरुआती स्थिति में लौटें।',
+  'Per-arm manual target only. It overrides a person-specific reference, not a clinical target.': 'केवल हर बांह के लिए अलग मैनुअल लक्ष्य। यह एक व्यक्ति-विशेष संदर्भ को बदलता है, यह चिकित्सकीय लक्ष्य नहीं है।',
+  'Person-specific reference': 'व्यक्ति-विशेष संदर्भ',
+  'Allowed range': 'अनुमत सीमा',
+  'Enter a target within the allowed range.':
+      'अनुमत सीमा के भीतर लक्ष्य दर्ज करें।',
+  'Person-specific reference for each arm':
+      'हर बांह के लिए व्यक्ति-विशेष संदर्भ',
+  'Doctor-set target replaces the person-specific reference.':
+      'डॉक्टर का तय लक्ष्य व्यक्ति-विशेष संदर्भ की जगह लागू है।',
+  'Left arm visible': 'बायां हाथ दिख रहा है',
+  'Right arm visible': 'दायां हाथ दिख रहा है',
   'Front oblique view': 'सामने से थोड़ा बगल की ओर कैमरा',
   'Neutral position': 'शुरुआती सामान्य स्थिति',
   'Angle targets and stages': 'लक्ष्य कोण और चरण',

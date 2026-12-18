@@ -11,6 +11,17 @@ import '../../utils/schedule_utils.dart';
 import '../../services/due_session_service.dart';
 import '../../widgets/exercise_demo/exercise_demo_dialog.dart';
 
+/// Opens the "How to perform" demo for an assigned exercise entry, including
+/// the side the doctor assigned (if any).
+Future<void> showAssignedExerciseDemo(
+  BuildContext context,
+  Map<String, dynamic> entry,
+) => showExerciseDemoDialog(
+  context,
+  exerciseName: entry['exercise'].toString(),
+  side: ExerciseSide.fromEntry(entry),
+);
+
 class AssignedAssessmentScreen extends StatefulWidget {
   const AssignedAssessmentScreen({super.key});
 
@@ -748,9 +759,9 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
                                   const SizedBox(height: 6),
                                   InkWell(
                                     onTap: () {
-                                      showExerciseDemoDialog(
+                                      showAssignedExerciseDemo(
                                         context,
-                                        exerciseName: rawName,
+                                        exercise,
                                       );
                                     },
                                     borderRadius: BorderRadius.circular(8),
@@ -789,10 +800,7 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
                               ),
                               padding: EdgeInsets.zero,
                               onPressed: () {
-                                showExerciseDemoDialog(
-                                  context,
-                                  exerciseName: rawName,
-                                );
+                                showAssignedExerciseDemo(context, exercise);
                               },
                               tooltip: '${tr('How to perform')} ${tr(name)}',
                               icon: Icon(

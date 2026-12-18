@@ -12,6 +12,49 @@ import '../../utils/firebase_errors.dart';
 import '../support/help_screen.dart';
 import '../../utils/app_localizations.dart';
 import '../../utils/exercise_utils.dart';
+import '../../widgets/exercise_side_selector.dart';
+
+/// Builds the exercise maps stored on a schedule, in [kAllExercises] order.
+/// `side` is written only for a valid 'left'/'right' on an exercise that
+/// supports it, so default entries are identical to those saved before.
+List<Map<String, dynamic>> buildAssignedExerciseEntries({
+  required Map<String, bool> selected,
+  required Map<String, int> targets,
+  required Map<String, String?> sides,
+}) {
+  final entries = <Map<String, dynamic>>[];
+  for (final exercise in kAllExercises) {
+    final id = exercise.id;
+    if (selected[id] != true) continue;
+    final reps = targets[id];
+    if (reps == null) continue;
+    final entry = <String, dynamic>{
+      'exercise': id,
+      'name': tr(getExerciseDisplayName(id)),
+      'targetCorrectReps': reps,
+      'order': entries.length + 1,
+    };
+    final side = ExerciseSide.parse(sides[id], id);
+    if (side != null) entry['side'] = side;
+    entries.add(entry);
+  }
+  return entries;
+}
+
+/// Restores the doctor's side choices from stored exercise entries.
+Map<String, String?> sidesFromExercises(List exercises) {
+  final result = <String, String?>{};
+  for (final raw in exercises) {
+    if (raw is! Map) continue;
+    final e = Map<String, dynamic>.from(raw);
+    final exercise = e['exercise']?.toString();
+    result[normalizeExerciseId(exercise)] = ExerciseSide.parse(
+      e['side'],
+      exercise,
+    );
+  }
+  return result;
+}
 
 class AssignExercisesScreen extends StatefulWidget {
   final String patientId;
@@ -46,6 +89,9 @@ class _AssignExercisesScreenState extends State<AssignExercisesScreen> {
     for (final exercise in kAllExercises)
       exercise.id: exercise.id == kAssistedShoulderFlexion,
   };
+
+  /// Doctor's side choice per exercise id: 'left', 'right' or null (default).
+  final Map<String, String?> _sides = {};
 
   final Map<String, TextEditingController> _repControllers = {
     for (final exercise in kAllExercises)
@@ -436,6 +482,11 @@ class _AssignExercisesScreenState extends State<AssignExercisesScreen> {
                                   for (final key in _selected.keys) {
                                     _selected[key] = false;
                                   }
+                                  _sides
+                                    ..clear()
+                                    ..addAll(
+                                      sidesFromExercises(d['exercises'] as List),
+                                    );
                                   for (final raw in (d['exercises'] as List)) {
                                     final e = Map<String, dynamic>.from(raw);
                                     final id = normalizeExerciseId(
@@ -537,7 +588,7 @@ class _AssignExercisesScreenState extends State<AssignExercisesScreen> {
     // Build selected exercises
     // ----------------------------------------------------------
 
-    final selectedExercises = <Map<String, dynamic>>[];
+    final targets = <String, int>{};
 
     final exerciseOrder = kAllExercises.map((exercise) => exercise.id);
 
@@ -561,13 +612,14 @@ class _AssignExercisesScreenState extends State<AssignExercisesScreen> {
         return;
       }
 
-      selectedExercises.add({
-        'exercise': exercise,
-        'name': _exerciseTitle(exercise),
-        'targetCorrectReps': reps,
-        'order': selectedExercises.length + 1,
-      });
+      targets[exercise] = reps;
     }
+
+    final selectedExercises = buildAssignedExerciseEntries(
+      selected: _selected,
+      targets: targets,
+      sides: _sides,
+    );
 
     // ----------------------------------------------------------
     // Validate exercise selection
@@ -813,6 +865,18 @@ class _AssignExercisesScreenState extends State<AssignExercisesScreen> {
                   style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
                 ),
               ),
+              if (ExerciseSide.supports(exercise)) ...[
+                const SizedBox(height: 12),
+                ExerciseSideSelector(
+                  exercise: exercise,
+                  value: _sides[exercise],
+                  onChanged: (side) {
+                    setState(() {
+                      _sides[exercise] = side;
+                    });
+                  },
+                ),
+              ],
             ],
           ],
         ),

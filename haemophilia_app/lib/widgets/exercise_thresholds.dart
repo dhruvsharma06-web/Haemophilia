@@ -6,7 +6,30 @@ import '../services/shoulder_rotation_assessment.dart';
 import '../utils/exercise_utils.dart';
 import '../utils/app_localizations.dart';
 
-String localizedThresholds(ExerciseRule rule) {
+String localizedThresholds(ExerciseRule rule, {String? side}) {
+  final arm = rule.id == kElbowFlexionExtension
+      ? ExerciseSide.parse(side, rule.id)
+      : null;
+  if (arm != null) {
+    // A rule that is not the catalog instance carries a doctor's per-arm
+    // manual target (see ExerciseRulesAssessment._calibrated).
+    final overridden = !identical(rule, ExerciseRule.forExercise(rule.id));
+    final single = ElbowWorldAssessment(
+      side: arm,
+      flexionTarget: overridden ? rule.target : null,
+      minimumRom: overridden ? rule.minimumRom : null,
+    );
+    if (!AppLocaleService.isHindi) return single.singleThresholdSummary;
+    final left = arm == ExerciseSide.left;
+    return '${left ? 'केवल बाईं' : 'केवल दाईं'} बांह: शुरुआत '
+        '≥${single.activeExtensionMin.toStringAsFixed(2)}°, '
+        'मोड़ ≤${single.activeFlexionMax.toStringAsFixed(2)}°, '
+        'गति की सीमा ≥${single.activeRomMin.toStringAsFixed(2)}°। '
+        'लक्ष्य और वापसी पर ${ElbowWorldAssessment.targetHoldSeconds} सेकंड रुकें। '
+        'वापसी ${single.activeReturnErrorMax.toStringAsFixed(2)}° के भीतर हो। '
+        'दोनों बांहों की तुलना इस मोड में लागू नहीं है।'
+        '${single.hasDoctorOverride ? ' ${tr('Doctor-set target replaces the person-specific reference.')}' : ''}';
+  }
   if (rule.id == kElbowFlexionExtension ||
       rule.id == kShoulderRotation ||
       rule.id == kAssistedElbowFlexionV5) {
@@ -36,7 +59,8 @@ String localizedThresholds(ExerciseRule rule) {
     }
     return rule.thresholdSummary;
   }
-  final both = rule.usesBothArms ? '${tr('Both arms')}: ' : '';
+  final sideActive = ExerciseSide.activeLabel(rule.id, side) != null;
+  final both = rule.usesBothArms && !sideActive ? '${tr('Both arms')}: ' : '';
   if (rule.relative) {
     return '$both${tr(rule.joint)}: ${tr('Movement from start')} ≥${rule.target.toStringAsFixed(0)}°; '
         '${tr('Return within')} ${rule.returnBand.toStringAsFixed(0)}°.';
@@ -53,12 +77,16 @@ class ExerciseThresholds extends StatelessWidget {
   final bool dark;
   final bool compact;
   final ExerciseRule? ruleOverride;
+
+  /// Locked side (`left`/`right`); null or unsupported shows today's panel.
+  final String? side;
   const ExerciseThresholds({
     super.key,
     required this.exercise,
     this.dark = false,
     this.compact = false,
     this.ruleOverride,
+    this.side,
   });
   @override
   Widget build(BuildContext context) {
@@ -66,6 +94,16 @@ class ExerciseThresholds extends StatelessWidget {
     final standard = ExerciseRule.forExercise(exercise);
     final rule = ruleOverride?.id == standard.id ? ruleOverride! : standard;
     final color = dark ? Colors.white : Theme.of(context).colorScheme.onSurface;
+    final sideLabel = ExerciseSide.activeLabel(rule.id, side);
+    final sideLine = sideLabel == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              '${tr('Side')}: ${tr(sideLabel)}',
+              style: TextStyle(color: color, fontWeight: FontWeight.w700),
+            ),
+          );
     if (rule.id == kElbowFlexionExtension) {
       return Container(
         padding: EdgeInsets.all(compact ? 10 : 14),
@@ -76,13 +114,14 @@ class ExerciseThresholds extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            ?sideLine,
             Text(
               tr('Angle targets and stages'),
               style: TextStyle(color: color, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
             Text(
-              localizedThresholds(rule),
+              localizedThresholds(rule, side: side),
               style: TextStyle(color: color, fontSize: compact ? 11.5 : 12.5),
             ),
             const SizedBox(height: 6),
@@ -109,13 +148,14 @@ class ExerciseThresholds extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            ?sideLine,
             Text(
               tr('Angle targets and stages'),
               style: TextStyle(color: color, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
             Text(
-              localizedThresholds(rule),
+              localizedThresholds(rule, side: side),
               style: TextStyle(color: color, fontSize: compact ? 11.5 : 12.5),
             ),
             const SizedBox(height: 6),
@@ -142,8 +182,9 @@ class ExerciseThresholds extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            ?sideLine,
             Text(
-              localizedThresholds(rule),
+              localizedThresholds(rule, side: side),
               style: TextStyle(
                 color: color,
                 fontSize: 11.5,
@@ -164,7 +205,9 @@ class ExerciseThresholds extends StatelessWidget {
     }
     final restSign = rule.increasing ? '≤' : '≥';
     final targetSign = rule.increasing ? '≥' : '≤';
-    final both = rule.usesBothArms ? '${tr('Both arms')}: ' : '';
+    final both = rule.usesBothArms && sideLabel == null
+        ? '${tr('Both arms')}: '
+        : '';
     final start = rule.id == kAssistedElbowFlexionV5
         ? tr('Your comfortable, steady starting position')
         : rule.relative
@@ -222,6 +265,7 @@ class ExerciseThresholds extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          ?sideLine,
           Text(
             tr('Angle targets and stages'),
             style: TextStyle(
