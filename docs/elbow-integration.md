@@ -10,6 +10,8 @@ Both active elbow adapters use timestamp-based movement handling, tracking guard
 
 Run the current software checks with `python -m pytest backend/tests -q`. The live backend release is `2026-10-07-session-expiry-elbow-v4`. See `docs/RELEASE_2026_10_07.md` for the session workflow and deployment status.
 
+Single-arm mode (December 18, 2026): when a doctor assigns elbow flexion & extension to the left or right arm, `ElbowWorldAssessment` grades only that arm against its own person-specific references; the supplied bilateral angle and ROM difference limits do not apply. For assisted elbow flexion, a locked arm disables the alternation and arm-switch logic, so only the chosen arm can complete repetitions. The constants and provenance in `docs/calibration/` are unchanged. A per-arm manual flexion target, when a doctor sets one, overrides the person-specific candidate reference and is recorded as such on every repetition; neither the reference nor the override is a validated clinical target. Details are in `docs/on-device-assessment.md`, "Single-side mode".
+
 ## Historical integration — 2026-10-05
 
 The following describes the previous V2/V3 configuration. It is retained for provenance and does not describe the active exercise catalogue.

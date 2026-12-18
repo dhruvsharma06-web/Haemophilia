@@ -11,14 +11,19 @@ import 'exercise_rules.dart';
 /// rules only. Its input is ML Kit pose data rather than MediaPipe data, so
 /// measured 3D angles and view detection require device validation.
 class LowerBodyAssessment extends ExerciseRulesAssessment {
-  LowerBodyAssessment(super.exercise, {super.calibration})
+  LowerBodyAssessment(super.exercise, {super.calibration, super.side})
     : _profile = _Profile.forId(exercise).withTarget(
         calibration != null &&
                 calibration.personalised &&
                 calibration.exercise == normalizeExerciseId(exercise)
             ? calibration.target
             : null,
-      );
+      ) {
+    final locked = ExerciseSide.singleLegExercises.contains(rule.id)
+        ? ExerciseSide.engineHand(side)
+        : null;
+    if (locked != null) _leg = locked;
+  }
 
   final _Profile _profile;
   String _leg = 'Left';
@@ -119,7 +124,13 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     final pose = _Pose(landmarks, width, height);
     final leftAngle = _observableAngle(pose, false);
     final rightAngle = _observableAngle(pose, true);
-    if (!_active && !_ready) {
+    // A doctor-locked leg is never re-chosen or switched.
+    final locked = ExerciseSide.singleLegExercises.contains(rule.id)
+        ? ExerciseSide.engineHand(side)
+        : null;
+    if (locked != null) {
+      _leg = locked;
+    } else if (!_active && !_ready) {
       final left = _readyAngle(pose, false, leftAngle);
       final right = _readyAngle(pose, true, rightAngle);
       if (right != null &&
@@ -136,7 +147,7 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
     }
 
     var angle = _leg == 'Right' ? rightAngle : leftAngle;
-    if (_ready && !_active && !_profile.isSquat) {
+    if (locked == null && _ready && !_active && !_profile.isSquat) {
       final leftMotion = leftAngle == null || _leftReadyAngle == null
           ? 0.0
           : (leftAngle - _leftReadyAngle!).abs();
@@ -162,7 +173,9 @@ class LowerBodyAssessment extends ExerciseRulesAssessment {
       return _state(
         landmarks,
         null,
-        'Show the required joints clearly, then return to the starting position.',
+        locked == null
+            ? 'Show the required joints clearly, then return to the starting position.'
+            : 'Show your ${right ? 'right' : 'left'} leg clearly, then return to the starting position.',
       );
     }
 

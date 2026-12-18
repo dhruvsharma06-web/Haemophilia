@@ -407,3 +407,116 @@ Widget buildWipBadge({bool isDark = false, bool compact = false}) {
     ),
   );
 }
+
+/// Which single-side choices a doctor can make for an exercise.
+enum SideOptions {
+  /// No side choice; the exercise always runs as today.
+  none,
+
+  /// Elbow flexion & extension: Both (default), Left, Right.
+  bothArms,
+
+  /// Assisted elbow flexion: Alternate (default), Left only, Right only.
+  alternateArms,
+
+  /// Single-leg lower body: Auto (default), Left, Right.
+  autoLeg,
+}
+
+/// Optional `side` field on an assigned exercise entry
+/// (`exercises[i].side`: `"left"` or `"right"`; absent means today's default).
+class ExerciseSide {
+  ExerciseSide._();
+
+  static const left = 'left';
+  static const right = 'right';
+
+  /// Saved on a repetition record when no side was locked.
+  static const both = 'both';
+
+  static const singleLegExercises = {
+    kHeelSlide,
+    kStraightLegRaise,
+    kSeatedKneeExtension,
+    kTerminalKneeExtension,
+  };
+
+  static final Set<String> _warned = {};
+
+  static SideOptions optionsFor(String? exercise) {
+    // normalizeExerciseId maps an empty id to a default exercise; never infer
+    // an option from a missing id.
+    if (exercise == null || exercise.trim().isEmpty) return SideOptions.none;
+    final id = normalizeExerciseId(exercise);
+    if (id == kElbowFlexionExtension) return SideOptions.bothArms;
+    if (id == kAssistedElbowFlexionV5) return SideOptions.alternateArms;
+    if (singleLegExercises.contains(id)) return SideOptions.autoLeg;
+    return SideOptions.none;
+  }
+
+  static bool supports(String? exercise) =>
+      optionsFor(exercise) != SideOptions.none;
+
+  /// `left` or `right` when [raw] is a valid side for [exercise]; otherwise
+  /// null (today's default). Unknown values, wrong case, and sides on
+  /// exercises without the option are ignored and logged once each.
+  static String? parse(Object? raw, String? exercise) {
+    // `both` is what repetition records store for an unlocked session.
+    if (raw == null || raw == both) return null;
+    if ((raw == left || raw == right) && supports(exercise)) {
+      return raw as String;
+    }
+    if (_warned.add('$exercise|$raw')) {
+      debugPrint(
+        'Ignoring unsupported exercise side "$raw" for "$exercise"; '
+        'using the default.',
+      );
+    }
+    return null;
+  }
+
+  /// Side read from an assigned exercise entry.
+  static String? fromEntry(Map<String, dynamic>? entry) =>
+      entry == null ? null : parse(entry['side'], entry['exercise']?.toString());
+
+  /// Value saved on each repetition record: `left`, `right` or `both` for
+  /// exercises that offer a side; null (field omitted) for all others.
+  static String? recordValue(String? exercise, String? side) =>
+      supports(exercise) ? (side ?? both) : null;
+
+  /// Engine hand label (`Left`/`Right`) for a locked side, or null.
+  static String? engineHand(String? side) => switch (side) {
+    left => 'Left',
+    right => 'Right',
+    _ => null,
+  };
+
+  /// English label of the doctor's choice; pass through `tr` to display.
+  static String optionLabel(String? exercise, String? side) =>
+      switch ((optionsFor(exercise), side)) {
+        (SideOptions.bothArms, left) => 'Left arm',
+        (SideOptions.bothArms, right) => 'Right arm',
+        (SideOptions.bothArms, _) => 'Both arms',
+        (SideOptions.alternateArms, left) => 'Left arm only',
+        (SideOptions.alternateArms, right) => 'Right arm only',
+        (SideOptions.alternateArms, _) => 'Alternate arms',
+        (SideOptions.autoLeg, left) => 'Left leg',
+        (SideOptions.autoLeg, right) => 'Right leg',
+        (SideOptions.autoLeg, _) => 'Either leg (auto)',
+        (SideOptions.none, _) => '',
+      };
+
+  /// English label of a locked side for patient and doctor screens, or null
+  /// when nothing is locked (screens then look exactly as before).
+  static String? activeLabel(String? exercise, String? side) {
+    final parsed = parse(side, exercise);
+    if (parsed == null) return null;
+    final leg = optionsFor(exercise) == SideOptions.autoLeg;
+    return switch ((parsed, leg)) {
+      (left, true) => 'Left leg',
+      (right, true) => 'Right leg',
+      (left, false) => 'Left arm',
+      _ => 'Right arm',
+    };
+  }
+}

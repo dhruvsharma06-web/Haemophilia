@@ -181,6 +181,34 @@ test('calibration is set by the assigned doctor only; patients read it',async()=
  await assertFails(setDoc(doc(db('doctor'),'users','patient','calibrations','heel_slide'),{mode:'manual',updatedBy:'doctor',updatedAt:serverTimestamp()}));
  await assertSucceeds(getDoc(doc(db('patient'),'users','patient','calibrations','assisted_shoulder_flexion')));
 });
+test('per-side calibration docs are writable by the assigned doctor only; patient reads them',async()=>{
+ const base={updatedBy:'doctor',updatedAt:serverTimestamp()};
+ for(const id of ['elbow_flexion_extension__left','heel_slide__right']){
+  const ref=(uid)=>doc(db(uid),'users','patient','calibrations',id);
+  await assertSucceeds(setDoc(ref('doctor'),{...base,mode:'manual',manualTarget:95}));
+  await assertSucceeds(setDoc(ref('doctor'),{...base,mode:'adaptive'}));
+  await assertFails(setDoc(ref('otherDoctor'),{...base,updatedBy:'otherDoctor',mode:'manual',manualTarget:95}));
+  await assertFails(setDoc(ref('otherDoctor'),{...base,updatedBy:'otherDoctor',mode:'adaptive'}));
+  await assertSucceeds(getDoc(ref('patient')));
+ }
+});
+test('doctor can schedule exercises with a side; patient activation copies them unchanged',async()=>{
+ const exercises=[{exercise:'heel_slide',name:'Heel Slide',targetCorrectReps:10,order:0,side:'left'},{exercise:'squat',name:'Squat',targetCorrectReps:5,order:1}];
+ const data={patientId:'patient',doctorId:'doctor',seriesId:'series',sessionName:'Sided',exercises,exerciseProgress:[],scheduledAt:future,expiresAt:Timestamp.fromMillis(future.toMillis()+3600000),status:'scheduled',createdAt:serverTimestamp()};
+ await assertSucceeds(setDoc(doc(db('doctor'),'exerciseSchedules','sided'),data));
+ assert.deepEqual((await getDoc(doc(db('patient'),'exerciseSchedules','sided'))).data().exercises,exercises);
+ const due={...data,scheduledAt:recent,expiresAt:future,status:'scheduled'};delete due.createdAt;delete due.seriesId;
+ await env.withSecurityRulesDisabled(async(c)=>{
+  await setDoc(doc(c.firestore(),'exerciseSchedules','sideddue'),due);
+  await updateDoc(doc(c.firestore(),'exerciseAssignments','patient'),{status:'completed'});
+ });
+ const store=db('patient'); const batch=writeBatch(store);
+ batch.set(doc(store,'exerciseAssignments','patient'),{...due,sourceScheduleId:'sideddue',scheduleId:'sideddue',status:'assigned',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ batch.update(doc(store,'exerciseSchedules','sideddue'),{status:'activated',updatedAt:serverTimestamp()});
+ batch.set(doc(store,'users','patient','notifications','schedule_sideddue'),{senderId:'patient',read:false,createdAt:serverTimestamp(),title:'Exercise session available',data:{type:'session_assigned',patientId:'patient',doctorId:'doctor',scheduleId:'sideddue'}});
+ await assertSucceeds(batch.commit());
+ assert.deepEqual((await getDoc(doc(store,'exerciseAssignments','patient'))).data().exercises,exercises);
+});
 test('exercise snapshots: patient stores at most two per day; assigned doctor reviews',async()=>{
  const data={patientId:'patient',doctorId:'doctor',exercise:'heel_slide',day:'2026-10-30',sessionId:'s',images:[{path:'p'}],trainingEligible:false,updatedAt:serverTimestamp()};
  await assertSucceeds(setDoc(doc(db('patient'),'users','patient','exerciseSnapshots','2026-10-30_heel_slide'),data));
@@ -389,4 +417,46 @@ test('admin resolves legacy grievance and notifies patient atomically; patient c
  await assertSucceeds(updateDoc(doc(db('patient'),'supportTickets','legacyTicket'),{status:'open',reopenedAt:serverTimestamp(),updatedAt:serverTimestamp()}));
  await assertSucceeds(updateDoc(doc(db('patient'),'supportTickets','legacyTicket'),{status:'resolved',resolvedBy:'patient',resolvedAt:serverTimestamp(),updatedAt:serverTimestamp()}));
  await assertFails(updateDoc(doc(db('otherPatient'),'supportTickets','legacyTicket'),{status:'open'}));
+});
+
+// --- Per-exercise skip data (stored inside array entries; no new top-level fields) ---
+const skipEntry=(extra={})=>({exercise:'heel_slide',name:'Heel Slide',targetCorrectReps:10,completedCorrectReps:2,completedTotalReps:3,status:'skipped',skipReason:'swelling_or_bleed',skippedAt:Timestamp.now(),...extra});
+const doneEntry=()=>({exercise:'squat',name:'Squat',targetCorrectReps:5,completedCorrectReps:5,completedTotalReps:6,status:'completed'});
+const liveEntry=()=>({exercise:'elbow_flexion_extension',name:'Elbow Flexion',targetCorrectReps:8,completedCorrectReps:0,completedTotalReps:0,status:'in_progress'});
+
+test('skip: mid-session progress sync with a skipped exercise entry is accepted',async()=>{
+ const store=db('patient');const batch=writeBatch(store);
+ const progress=[doneEntry(),skipEntry({skipNote:'x'.repeat(200)}),liveEntry()];
+ batch.set(doc(store,'exerciseAssignments','patient'),{status:'in_progress',sessionId:'patient_existing',currentExerciseIndex:2,currentExercise:'elbow_flexion_extension',completedCorrectReps:7,totalCompletedReps:9,progressPercentage:30,exerciseProgress:progress,lastUpdatedAt:serverTimestamp()},{merge:true});
+ batch.set(doc(store,'assessmentSessions','patient_existing'),{status:'active',exercises:progress,totalReps:9,totalCorrectReps:7,lastUpdatedAt:serverTimestamp()},{merge:true});
+ await assertSucceeds(batch.commit());
+ const saved=(await getDoc(doc(store,'exerciseAssignments','patient'))).data().exerciseProgress;
+ assert.equal(saved[1].status,'skipped');assert.equal(saved[1].skipReason,'swelling_or_bleed');
+});
+
+test('skip: completing a session with a skipped exercise is accepted in one batch',async()=>{
+ const store=db('patient');const batch=writeBatch(store);
+ const progress=[doneEntry(),skipEntry({skipReason:'pain'})];
+ batch.set(doc(store,'exerciseAssignments','patient'),{status:'completed',completedCorrectReps:7,totalCompletedReps:9,progressPercentage:100,exerciseProgress:progress,completedAt:serverTimestamp(),lastUpdatedAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});
+ batch.set(doc(store,'assessmentSessions','patient_existing'),{status:'completed',exercises:progress,totalReps:9,totalCorrectReps:7,completedAt:serverTimestamp(),endedAt:serverTimestamp()},{merge:true});
+ await assertSucceeds(batch.commit());
+ assert.equal((await getDoc(doc(store,'assessmentSessions','patient_existing'))).data().exercises[1].skipReason,'pain');
+});
+
+test('skip: completing a session where every exercise was skipped is accepted',async()=>{
+ const store=db('patient');const batch=writeBatch(store);
+ const progress=[skipEntry({completedCorrectReps:0,completedTotalReps:0,skipReason:'tired'}),skipEntry({exercise:'squat',name:'Squat',completedCorrectReps:0,completedTotalReps:0,skipReason:'other',skipNote:'no space'})];
+ batch.set(doc(store,'exerciseAssignments','patient'),{status:'completed',completedCorrectReps:0,totalCompletedReps:0,progressPercentage:100,exerciseProgress:progress,completedAt:serverTimestamp(),lastUpdatedAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});
+ batch.set(doc(store,'assessmentSessions','patient_existing'),{status:'completed',exercises:progress,totalReps:0,totalCorrectReps:0,completedAt:serverTimestamp(),endedAt:serverTimestamp()},{merge:true});
+ await assertSucceeds(batch.commit());
+});
+
+test('skip: rules stay strict; patient still cannot add forbidden top-level skip/report fields',async()=>{
+ const store=db('patient');
+ await assertFails(updateDoc(doc(store,'exerciseAssignments','patient'),{skippedExercises:[skipEntry()]}));
+ await assertFails(updateDoc(doc(store,'assessmentSessions','patient_existing'),{report:{skipped:1}}));
+ const batch=writeBatch(store);
+ batch.set(doc(store,'exerciseAssignments','patient'),{status:'completed',exerciseProgress:[skipEntry()],skippedExercises:['heel_slide'],completedAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});
+ batch.set(doc(store,'assessmentSessions','patient_existing'),{status:'completed',exercises:[skipEntry()],completedAt:serverTimestamp()},{merge:true});
+ await assertFails(batch.commit());
 });

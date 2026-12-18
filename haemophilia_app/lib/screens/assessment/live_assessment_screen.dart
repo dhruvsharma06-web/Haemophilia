@@ -19,7 +19,7 @@ import '../../services/assessment_history_service.dart';
 import '../../services/local_pose_service.dart';
 import '../../services/pose/web_pose_source.dart';
 import '../../services/exercise_rules.dart';
-import '../../services/lower_body_assessment.dart';
+import '../../services/local_rules_factory.dart';
 import '../../services/patient_calibration.dart';
 import '../../services/session_snapshot_service.dart';
 import '../../widgets/exercise_thresholds.dart';
@@ -31,9 +31,27 @@ import '../../services/backend_config.dart';
 import '../../services/notification_service.dart';
 import '../../utils/app_localizations.dart';
 import '../../utils/exercise_utils.dart';
+import '../../utils/exercise_skip.dart';
+import '../../widgets/skip_exercise_dialog.dart';
 import '../../widgets/exercise_demo/exercise_demo_dialog.dart';
 
 export '../../utils/wireframe_style.dart' show LiveLandmark;
+
+/// Exercise to move to after [current] is completed or skipped: the next one
+/// that is not already completed or skipped, or null when the session is done.
+int? skipAdvanceTarget(List<Map<String, dynamic>> progress, int current) =>
+    nextUnfinishedIndex(progress, current + 1);
+
+/// Index a resumed session starts at: [start], moved past finished (completed
+/// or skipped) exercises, never beyond the last entry.
+int resumeIndex(List<Map<String, dynamic>> progress, int start) {
+  var index = start;
+  while (index < progress.length - 1 &&
+      isExerciseFinished(progress[index]['status'])) {
+    index++;
+  }
+  return index;
+}
 
 // ================================================================
 // BACKGROUND ISOLATE FRAME CONVERSION (ULTRA-FAST YUV420 -> JPEG)
@@ -232,6 +250,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
   bool _assignedMode = false;
   bool _switchingExercise = false;
+  bool _skipDialogOpen = false;
   bool _completed = false;
   bool _safetyAccepted = false;
   bool _sessionStarted = false;
@@ -409,17 +428,17 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         savedProgress,
       );
       if (savedProgress != null && savedProgress.isNotEmpty) {
-        while (_currentAssignedIndex < _exerciseProgress.length - 1 &&
-            _exerciseProgress[_currentAssignedIndex]['status'] == 'completed') {
-          _currentAssignedIndex++;
-        }
+        _currentAssignedIndex = resumeIndex(
+          _exerciseProgress,
+          _currentAssignedIndex,
+        );
         final progress = _exerciseProgress[_currentAssignedIndex];
         _currentCorrectReps = _toInt(progress['completedCorrectReps']);
         _currentTotalReps = _toInt(progress['completedTotalReps']);
       }
       _repCount = _currentTotalReps;
       final current = _exerciseProgress[_currentAssignedIndex];
-      if (current['status'] != 'completed') {
+      if (!isExerciseFinished(current['status'])) {
         current['status'] = 'in_progress';
         current['completedCorrectReps'] = _currentCorrectReps;
         current['completedTotalReps'] = _currentTotalReps;
@@ -434,6 +453,28 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     }
     _watchAssignment();
     _initialize();
+  }
+
+  /// Side locked by the doctor for the current assigned exercise (null in
+  /// practice mode or when no side was assigned).
+  String? get _currentSide => sessionSide(
+    assignedMode: _assignedMode,
+    entry:
+        (_assignedMode &&
+            _currentAssignedIndex >= 0 &&
+            _currentAssignedIndex < _assignedExercises.length)
+        ? _assignedExercises[_currentAssignedIndex]
+        : null,
+  );
+
+  /// Stage label, with the locked side appended only when one is assigned.
+  String _stageText(String stage) {
+    final label = ExerciseSide.activeLabel(
+      _currentAssignedExercise(),
+      _currentSide,
+    );
+    final base = movementStageLabel(stage);
+    return label == null ? base : '$base · ${tr(label)}';
   }
 
   String _currentAssignedExercise() {
@@ -855,23 +896,25 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
     String exercise, {
     String hand = 'Left',
   }) {
-    final rule = ExerciseRule.forExercise(exercise);
-    final calibration = _calibrations[normalizeExerciseId(exercise)];
-    return rule.isUpperBody
-        ? ExerciseRulesAssessment(
-            exercise,
-            hand: hand,
-            calibration: calibration,
-          )
-        : LowerBodyAssessment(exercise, calibration: calibration);
+    return createLocalRules(
+      exercise,
+      hand: hand,
+      calibration: _calibrations[PatientCalibration.docId(
+        exercise,
+        _currentSide,
+      )],
+      side: _currentSide,
+    );
   }
 
   /// Practice sessions always use standard targets. Never blocks for long:
   /// PatientCalibration.load times out and falls back to the standard rule.
   Future<void> _ensureCalibration(String exercise) async {
     final id = normalizeExerciseId(exercise);
-    if (!_assignedMode || _calibrations.containsKey(id)) return;
-    _calibrations[id] = await PatientCalibration.load(id);
+    final side = _currentSide;
+    final key = PatientCalibration.docId(id, side);
+    if (!_assignedMode || _calibrations.containsKey(key)) return;
+    _calibrations[key] = await PatientCalibration.load(id, side: side);
   }
 
   /// Uploads the chosen frames for the exercise that just ended, in the
@@ -924,7 +967,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
       if (!mounted || _terminalSession || generation != _poseGeneration) return;
       _rules = _createLocalRules(
         exercise,
-        hand: _currentCorrectReps.isOdd ? 'Right' : 'Left',
+        hand: initialHand(side: _currentSide, correctReps: _currentCorrectReps),
       );
       _poseGeneration++;
       _consecutiveFrameErrors = 0;
@@ -1042,7 +1085,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         debugPrint('[REP DEBUG] correct=$correct');
         if (kDebugMode) {
           debugPrint(
-            'REP_METRICS ${jsonEncode({'exercise': data['exercise'], 'protocol': completedRep['movement_protocol'], 'hand': completedRep['hand'], 'form': completedRep['form'], 'errors': completedRep['error_codes'], 'rom': completedRep['range_of_motion'], 'duration': completedRep['duration'], 'target_reached': completedRep['target_reached'], 'support_coverage': completedRep['support_coverage']})}',
+            'REP_METRICS ${jsonEncode({'exercise': data['exercise'], 'protocol': completedRep['movement_protocol'], 'hand': completedRep['hand'], 'side': ExerciseSide.recordValue(_currentAssignedExercise(), _currentSide), 'form': completedRep['form'], 'errors': completedRep['error_codes'], 'rom': completedRep['range_of_motion'], 'duration': completedRep['duration'], 'target_reached': completedRep['target_reached'], 'support_coverage': completedRep['support_coverage']})}',
           );
         }
         debugPrint('[REP DEBUG] total=$_currentTotalReps');
@@ -1075,6 +1118,11 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         final normalizedRepNumber = _sessionRepSequence;
         rep['rep_number'] = normalizedRepNumber;
         rep['exercise'] = completedExercise;
+        final repSide = ExerciseSide.recordValue(
+          _currentAssignedExercise(),
+          _currentSide,
+        );
+        if (repSide != null) rep['side'] = repSide;
 
         final repSignature =
             '${_currentExerciseDisplayName()}_rep_${normalizedRepNumber}_${_sessionId}_${rep['score']}';
@@ -1182,17 +1230,71 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   }
 
   Future<void> _handleAssignedTargetReached() async {
-    final bool hasNext = _currentAssignedIndex + 1 < _assignedExercises.length;
+    final target = skipAdvanceTarget(_exerciseProgress, _currentAssignedIndex);
 
-    if (!hasNext) {
+    if (target == null) {
       await _completeAssignedSession();
     } else {
-      await _switchToNextAssignedExercise();
+      await _switchToNextAssignedExercise(target);
     }
   }
 
-  Future<void> _switchToNextAssignedExercise() async {
-    final nextIndex = _currentAssignedIndex + 1;
+  bool get _canSkipExercise =>
+      _assignedMode &&
+      !_completed &&
+      !_isExitingOrSaving &&
+      !_switchingExercise &&
+      !_skipDialogOpen &&
+      _currentAssignedIndex < _exerciseProgress.length &&
+      !isExerciseFinished(_exerciseProgress[_currentAssignedIndex]['status']);
+
+  Future<void> _skipCurrentExercise() async {
+    if (!_canSkipExercise) return;
+    final index = _currentAssignedIndex;
+    setState(() => _skipDialogOpen = true);
+    SkipDecision? decision;
+    try {
+      decision = await showSkipExerciseDialog(
+        context,
+        exerciseName: _currentAssignedExercise(),
+      );
+    } finally {
+      if (mounted) setState(() => _skipDialogOpen = false);
+    }
+    if (decision == null || !mounted) return;
+    // A rep may have finished the exercise (or the session ended) meanwhile.
+    if (_completed ||
+        _isExitingOrSaving ||
+        _switchingExercise ||
+        index != _currentAssignedIndex ||
+        isExerciseFinished(_exerciseProgress[index]['status'])) {
+      return;
+    }
+    _switchingExercise = true;
+    final entry = Map<String, dynamic>.from(_exerciseProgress[index])
+      ..['completedCorrectReps'] = _currentCorrectReps
+      ..['completedTotalReps'] = _currentTotalReps;
+    _exerciseProgress[index] = {
+      ...markExerciseSkipped(entry, decision),
+      'skippedAt': Timestamp.now(),
+    };
+    debugPrint(
+      'Exercise skipped: index=$index exercise=${_currentAssignedExercise()} reason=${decision.reason}',
+    );
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(SnackBar(content: Text(tr('Exercise skipped.'))));
+
+    final target = skipAdvanceTarget(_exerciseProgress, index);
+    if (target == null) {
+      await _completeAssignedSession();
+    } else {
+      await _switchToNextAssignedExercise(target);
+    }
+  }
+
+  Future<void> _switchToNextAssignedExercise([int? targetIndex]) async {
+    final nextIndex = targetIndex ?? _currentAssignedIndex + 1;
     if (nextIndex >= _assignedExercises.length) {
       _switchingExercise = false;
       return;
@@ -2252,7 +2354,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
             }
           }
 
-          final bool hasCompletedAny = completedExercisesCount > 0;
+          final bool hasCompletedAny =
+              completedExercisesCount > 0 ||
+              _exerciseProgress.any((e) => e['status'] == kSkippedStatus);
           final target = _totalTargetCorrectReps;
           final progressPct = target > 0
               ? (accumulatedCorrectReps / target).clamp(0.0, 1.0) * 100
@@ -3030,6 +3134,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                     context,
                     exerciseName: _currentExerciseDisplayName(),
                     ruleOverride: _rules?.rule,
+                    side: _currentSide,
                   );
                 },
                 icon: const Icon(
@@ -3172,9 +3277,27 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
             ),
           ),
 
+        // Skip the current exercise (assigned sessions only).
+        if (_canSkipExercise)
+          Positioned(
+            left: 20,
+            bottom: _isCompactView ? 9 : 14,
+            child: IconButton.filled(
+              key: const ValueKey('skip-exercise-button'),
+              style: IconButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                backgroundColor: Colors.white.withValues(alpha: 0.22),
+                foregroundColor: Colors.white,
+              ),
+              tooltip: tr('Skip exercise'),
+              onPressed: _skipCurrentExercise,
+              icon: const Icon(Icons.skip_next_rounded),
+            ),
+          ),
+
         // End assessment button.
         Positioned(
-          left: _isCompactView ? null : 20,
+          left: _isCompactView ? null : (_canSkipExercise ? 76 : 20),
           right: 20,
           bottom: 14,
           child: SizedBox(
@@ -3309,6 +3432,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                         context,
                         exerciseName: _currentExerciseDisplayName(),
                         ruleOverride: _rules?.rule,
+                        side: _currentSide,
                       );
                     },
                     child: Container(
@@ -3360,7 +3484,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
               children: [
                 _compactStat(
                   tr('Stage'),
-                  movementStageLabel(
+                  _stageText(
                     (_movementMetrics['state'] ?? 'POSITIONING').toString(),
                   ),
                 ),
@@ -3533,6 +3657,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                     child: ExerciseThresholds(
                       exercise: _currentAssignedExercise(),
                       ruleOverride: _rules?.rule,
+                      side: _currentSide,
                     ),
                   ),
                   actions: [
@@ -3577,7 +3702,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                 ],
                 _compactStat(
                   tr('Stage'),
-                  movementStageLabel(
+                  _stageText(
                     (_movementMetrics['state'] ?? 'READY').toString(),
                   ),
                 ),
@@ -3589,7 +3714,10 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                 ),
                 _compactStat(
                   tr('Target'),
-                  _rules?.rule.id == kElbowFlexionExtension
+                  _rules?.rule.id == kElbowFlexionExtension &&
+                          _rules?.side != null
+                      ? '${_rules?.side == ExerciseSide.right ? 'R' : 'L'} ≤${_toDouble(_movementMetrics['required_target']).toStringAsFixed(2)}°'
+                      : _rules?.rule.id == kElbowFlexionExtension
                       ? 'L ≤${_toDouble(_movementMetrics['required_left_target']).toStringAsFixed(2)}° / R ≤${_toDouble(_movementMetrics['required_right_target']).toStringAsFixed(2)}°'
                       : _rules?.rule.id == kShoulderRotation
                       ? '±${_toDouble(_movementMetrics['required_target']).toStringAsFixed(0)}°'
@@ -3601,13 +3729,17 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
                       ? tr('Yes')
                       : tr('Not yet'),
                 ),
-                if (_rules?.rule.usesBothArms == true) ...[
+                if (_rules?.rule.usesBothArms == true &&
+                    _rules?.side != ExerciseSide.right) ...[
                   _compactStat(
                     tr('Left angle'),
                     _movementMetrics['left_angle'] == null
                         ? '—'
                         : '${_toDouble(_movementMetrics['left_angle']).toStringAsFixed(0)}°',
                   ),
+                ],
+                if (_rules?.rule.usesBothArms == true &&
+                    _rules?.side != ExerciseSide.left) ...[
                   _compactStat(
                     tr('Right angle'),
                     _movementMetrics['right_angle'] == null
@@ -3836,6 +3968,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
             ExerciseThresholds(
               exercise: _currentAssignedExercise(),
               ruleOverride: _rules?.rule,
+              side: _currentSide,
             ),
           ],
         ),

@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 from datetime import datetime, timedelta, timezone
 from workflow import activation_decision, build_session_report, notification_copy, notification_is_current, password_problem, reminder_due, reminder_is_current
@@ -146,6 +147,89 @@ class ReminderTests(unittest.TestCase):
     def test_reminder_copy_exists_in_both_languages(self):
         self.assertIn('15', notification_copy('session_reminder', 'en')[1])
         self.assertIn('15', notification_copy('session_reminder', 'hi')[1])
+
+
+class _FakeSnapshot:
+    def __init__(self, data):
+        self._data = data
+        self.exists = data is not None
+
+    def to_dict(self):
+        return self._data
+
+
+class _FakeRef:
+    def __init__(self, store, path):
+        self.store, self.path, self.id = store, path, path.rsplit('/', 1)[-1]
+
+    def get(self, transaction=None):
+        return _FakeSnapshot(self.store.get(self.path))
+
+    def collection(self, name):
+        return _FakeCollection(self.store, self.path + '/' + name)
+
+
+class _FakeCollection:
+    def __init__(self, store, path):
+        self.store, self.path = store, path
+
+    def document(self, doc_id):
+        return _FakeRef(self.store, self.path + '/' + doc_id)
+
+
+class _FakeDb:
+    def __init__(self, store):
+        self.store = store
+
+    def collection(self, name):
+        return _FakeCollection(self.store, name)
+
+
+class _FakeTransaction:
+    def __init__(self):
+        self.sets, self.updates = [], []
+
+    def set(self, ref, data):
+        self.sets.append((ref.path, data))
+
+    def update(self, ref, data):
+        self.updates.append((ref.path, data))
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec('firebase_admin') and importlib.util.find_spec('firebase_functions'),
+    'main.py needs firebase-admin and firebase-functions (functions/requirements.txt)',
+)
+class ActivationSideTests(unittest.TestCase):
+    """Run the real _activate body against in-memory fakes (no network, no credentials)."""
+
+    def test_activation_copies_exercise_maps_including_side_unchanged(self):
+        from unittest import mock
+        import main
+        now = datetime(2026, 10, 2, 9, tzinfo=timezone.utc)
+        exercises = [
+            {'exercise': 'heel_slide', 'name': 'Heel Slide', 'targetCorrectReps': 10, 'order': 0, 'side': 'right'},
+            {'exercise': 'elbow_flexion_extension', 'name': 'Elbow', 'targetCorrectReps': 8, 'order': 1, 'side': 'left'},
+            {'exercise': 'squat', 'name': 'Squat', 'targetCorrectReps': 5, 'order': 2},
+        ]
+        expected = [dict(item) for item in exercises]
+        schedule = {'status': 'scheduled', 'patientId': 'p1', 'doctorId': 'd1', 'sessionName': 'Morning',
+                    'exercises': exercises, 'exerciseProgress': [], 'scheduledAt': now,
+                    'expiresAt': now + timedelta(hours=12)}
+        store = {
+            'exerciseSchedules/s1': schedule,
+            'users/p1': {'doctorId': 'd1', 'accountActive': True},
+            'users/d1': {'role': 'doctor', 'isApproved': True, 'accountActive': True},
+        }
+        transaction = _FakeTransaction()
+        with mock.patch.object(main, '_db', return_value=_FakeDb(store)):
+            main._activate.to_wrap(transaction, _FakeRef(store, 'exerciseSchedules/s1'), now)
+        assignments = [data for path, data in transaction.sets if path == 'exerciseAssignments/p1']
+        self.assertEqual(len(assignments), 1)
+        self.assertEqual(assignments[0]['exercises'], expected)
+        self.assertEqual(assignments[0]['exercises'][0]['side'], 'right')
+        self.assertNotIn('side', assignments[0]['exercises'][2])
+        self.assertEqual(assignments[0]['currentExercise'], 'heel_slide')
 
 
 if __name__ == '__main__':

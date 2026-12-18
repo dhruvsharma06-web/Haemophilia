@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../utils/app_localizations.dart';
 import '../../utils/exercise_utils.dart';
+import 'camera_setup.dart';
 import 'exercise_demo.dart';
 import 'exercise_demo_model.dart';
 import '../exercise_thresholds.dart';
@@ -14,8 +15,10 @@ Future<void> showExerciseDemoDialog(
   BuildContext context, {
   required String exerciseName,
   ExerciseRule? ruleOverride,
+  String? side,
 }) async {
   final config = ExerciseDemoRegistry.get(exerciseName);
+  final sideLabel = ExerciseSide.activeLabel(exerciseName, side);
 
   await showDialog<void>(
     context: context,
@@ -77,6 +80,17 @@ Future<void> showExerciseDemoDialog(
                               ],
                             ],
                           ),
+                          if (sideLabel != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '${tr('Side')}: ${tr(sideLabel)}',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: Color(0xFF0284C7),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 2),
                           Text(
                             tr('How to perform this exercise'),
@@ -114,10 +128,17 @@ Future<void> showExerciseDemoDialog(
                         isDark: isDark,
                       ),
 
+                      const SizedBox(height: 12),
+                      CameraSetupCard(
+                        exercise: exerciseName,
+                        side: side,
+                        dark: isDark,
+                      ),
                       const SizedBox(height: 10),
                       ExerciseThresholds(
                         exercise: exerciseName,
                         ruleOverride: ruleOverride,
+                        side: side,
                         dark: isDark,
                         compact: true,
                       ),
