@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 from datetime import datetime, timedelta, timezone
 from workflow import activation_decision, build_session_report, notification_copy, notification_is_current, password_problem, reminder_due, reminder_is_current
@@ -195,6 +196,10 @@ class _FakeTransaction:
         self.updates.append((ref.path, data))
 
 
+@unittest.skipUnless(
+    importlib.util.find_spec('firebase_admin') and importlib.util.find_spec('firebase_functions'),
+    'main.py needs firebase-admin and firebase-functions (functions/requirements.txt)',
+)
 class ActivationSideTests(unittest.TestCase):
     """Run the real _activate body against in-memory fakes (no network, no credentials)."""
 

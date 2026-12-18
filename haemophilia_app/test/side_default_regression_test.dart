@@ -5,6 +5,7 @@
 // failing change pass.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:haemophilia_app/services/elbow_world_assessment.dart';
@@ -113,7 +114,10 @@ Map<String, dynamic> _scenarios() {
     final reps = [
       ...runAssisted(
         engine,
-        [...List.filled(12, 170.0), for (var i = 1; i <= 8; i++) 170 - 40 * i / 8],
+        [
+          ...List.filled(12, 170.0),
+          for (var i = 1; i <= 8; i++) 170 - 40 * i / 8,
+        ],
         supported: (_) => false,
         feedback: feedback,
       ),
@@ -161,31 +165,60 @@ Map<String, dynamic> _scenarios() {
   return out;
 }
 
+/// Exact comparison, except that doubles may differ by floating-point
+/// rounding (the last printed digit varies between platforms).
+void _compare(Object? actual, Object? golden, String path, List<String> out) {
+  if (out.length > 5) return;
+  if (actual is num &&
+      golden is num &&
+      (actual is double || golden is double)) {
+    final tolerance = 1e-9 * math.max(1, golden.abs());
+    if ((actual - golden).abs() > tolerance) {
+      out.add('$path: $actual != $golden');
+    }
+  } else if (actual is Map && golden is Map) {
+    if (actual.length != golden.length ||
+        !golden.keys.every(actual.containsKey)) {
+      out.add('$path: keys ${actual.keys} != ${golden.keys}');
+      return;
+    }
+    for (final k in golden.keys) {
+      _compare(actual[k], golden[k], '$path.$k', out);
+    }
+  } else if (actual is List && golden is List) {
+    if (actual.length != golden.length) {
+      out.add('$path: length ${actual.length} != ${golden.length}');
+      return;
+    }
+    for (var i = 0; i < golden.length; i++) {
+      _compare(actual[i], golden[i], '$path[$i]', out);
+    }
+  } else if (actual != golden) {
+    out.add('$path: $actual != $golden');
+  }
+}
+
 void main() {
   test('engines without a side match the pre-feature golden output', () {
     final actual = jsonDecode(jsonEncode(_scenarios())) as Map<String, dynamic>;
     final file = File(_goldenPath);
     if (_update) {
-      file.writeAsStringSync(
-        const JsonEncoder.withIndent(' ').convert(actual),
-      );
+      file.writeAsStringSync(const JsonEncoder.withIndent(' ').convert(actual));
       return;
     }
     final golden = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
     expect(actual.keys.toSet(), golden.keys.toSet());
     for (final key in golden.keys) {
-      expect(
-        jsonEncode(actual[key]),
-        jsonEncode(golden[key]),
-        reason: 'scenario $key changed',
-      );
+      final differences = <String>[];
+      _compare(actual[key], golden[key], key, differences);
+      expect(differences, isEmpty, reason: 'scenario $key changed');
     }
   });
 
   test('golden scenarios exercise counting, errors and leg choice', () {
-    final golden =
-        jsonDecode(File(_goldenPath).readAsStringSync())
-            as Map<String, dynamic>;
+    final golden = jsonDecode(
+      File(_goldenPath).readAsStringSync(),
+    ) as Map<String, dynamic>;
     int reps(String key) => golden[key]['rep_count'] as int;
     int correct(String key) => golden[key]['correct_count'] as int;
     expect(reps('elbow_direct/clean_x3'), 3);

@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install pytest
+      - run: pip install pytest -r haemophilia_app/firebase/functions/requirements.txt
       - run: python -m pytest haemophilia_app/firebase/functions/test_workflow.py -q
 
   rules-tests:
@@ -41,7 +41,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: npm ci
-      - run: npx --yes firebase-tools@latest emulators:exec --project demo-hemo-workflow --only firestore --config ../../firebase.json "npm test"
+      # Pinned: firebase-tools 16 needs Java 25; this job runs Java 21.
+      - run: npx --yes firebase-tools@15.39.0 emulators:exec --project demo-hemo-workflow --only firestore --config ../../firebase.json "npm test"
 
   checks:
     name: Analyze and test app
