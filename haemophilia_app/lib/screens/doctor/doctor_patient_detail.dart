@@ -12,6 +12,7 @@ import 'doctor_messages.dart';
 import 'doctor_session_detail.dart';
 import 'assign_exercises_screen.dart';
 import '../../utils/app_localizations.dart';
+import '../../utils/exercise_skip.dart';
 import '../../utils/exercise_utils.dart';
 import '../../widgets/session_analytics_chart.dart';
 import '../../widgets/patient_screening_card.dart';
@@ -1108,9 +1109,13 @@ class _DoctorAssignmentStatusCard extends StatelessWidget {
 
                 int exCorrect = 0;
                 String exStatus = 'pending';
+                String? skipReason;
                 if (idx < exerciseProgress.length &&
                     exerciseProgress[idx] is Map) {
                   final prog = exerciseProgress[idx] as Map;
+                  skipReason = prog['status'] == kSkippedStatus
+                      ? skippedExercises([prog]).first.reason
+                      : null;
                   exCorrect =
                       int.tryParse(
                         prog['completedCorrectReps']?.toString() ?? '0',
@@ -1129,46 +1134,65 @@ class _DoctorAssignmentStatusCard extends StatelessWidget {
 
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 3.5),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        isExCompleted
-                            ? Icons.check_circle_rounded
-                            : (isExCurrent
-                                  ? Icons.play_circle_filled_rounded
-                                  : Icons.radio_button_unchecked),
-                        size: 15,
-                        color: isExCompleted
-                            ? Colors.green
-                            : (isExCurrent
-                                  ? Colors.blueAccent
-                                  : Colors.grey.shade400),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          getExerciseDisplayName(exName),
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: isExCurrent
-                                ? FontWeight.w700
-                                : FontWeight.w500,
+                      Row(
+                        children: [
+                          Icon(
+                            isExCompleted
+                                ? Icons.check_circle_rounded
+                                : (isExCurrent
+                                      ? Icons.play_circle_filled_rounded
+                                      : Icons.radio_button_unchecked),
+                            size: 15,
                             color: isExCompleted
-                                ? Colors.grey.shade700
-                                : Colors.black87,
+                                ? Colors.green
+                                : (isExCurrent
+                                      ? Colors.blueAccent
+                                      : Colors.grey.shade400),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              getExerciseDisplayName(exName),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: isExCurrent
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: isExCompleted
+                                    ? Colors.grey.shade700
+                                    : Colors.black87,
+                              ),
+                            ),
+                          ),
+                          AppText(
+                            '$exCorrect / $exTarget ${tr('correct reps')}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isExCompleted
+                                  ? Colors.green.shade800
+                                  : Colors.grey.shade700,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (skipReason != null)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 23, top: 2),
+                          child: Text(
+                            '${tr('Skipped')} · ${tr(SkipReason.label(skipReason))}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: SkipReason.needsSafetyMessage(skipReason)
+                                  ? Theme.of(context).colorScheme.error
+                                  : Colors.grey.shade700,
+                            ),
                           ),
                         ),
-                      ),
-                      AppText(
-                        '$exCorrect / $exTarget ${tr('correct reps')}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: isExCompleted
-                              ? Colors.green.shade800
-                              : Colors.grey.shade700,
-                        ),
-                      ),
                     ],
                   ),
                 );

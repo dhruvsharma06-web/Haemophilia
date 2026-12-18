@@ -418,3 +418,45 @@ test('admin resolves legacy grievance and notifies patient atomically; patient c
  await assertSucceeds(updateDoc(doc(db('patient'),'supportTickets','legacyTicket'),{status:'resolved',resolvedBy:'patient',resolvedAt:serverTimestamp(),updatedAt:serverTimestamp()}));
  await assertFails(updateDoc(doc(db('otherPatient'),'supportTickets','legacyTicket'),{status:'open'}));
 });
+
+// --- Per-exercise skip data (stored inside array entries; no new top-level fields) ---
+const skipEntry=(extra={})=>({exercise:'heel_slide',name:'Heel Slide',targetCorrectReps:10,completedCorrectReps:2,completedTotalReps:3,status:'skipped',skipReason:'swelling_or_bleed',skippedAt:Timestamp.now(),...extra});
+const doneEntry=()=>({exercise:'squat',name:'Squat',targetCorrectReps:5,completedCorrectReps:5,completedTotalReps:6,status:'completed'});
+const liveEntry=()=>({exercise:'elbow_flexion_extension',name:'Elbow Flexion',targetCorrectReps:8,completedCorrectReps:0,completedTotalReps:0,status:'in_progress'});
+
+test('skip: mid-session progress sync with a skipped exercise entry is accepted',async()=>{
+ const store=db('patient');const batch=writeBatch(store);
+ const progress=[doneEntry(),skipEntry({skipNote:'x'.repeat(200)}),liveEntry()];
+ batch.set(doc(store,'exerciseAssignments','patient'),{status:'in_progress',sessionId:'patient_existing',currentExerciseIndex:2,currentExercise:'elbow_flexion_extension',completedCorrectReps:7,totalCompletedReps:9,progressPercentage:30,exerciseProgress:progress,lastUpdatedAt:serverTimestamp()},{merge:true});
+ batch.set(doc(store,'assessmentSessions','patient_existing'),{status:'active',exercises:progress,totalReps:9,totalCorrectReps:7,lastUpdatedAt:serverTimestamp()},{merge:true});
+ await assertSucceeds(batch.commit());
+ const saved=(await getDoc(doc(store,'exerciseAssignments','patient'))).data().exerciseProgress;
+ assert.equal(saved[1].status,'skipped');assert.equal(saved[1].skipReason,'swelling_or_bleed');
+});
+
+test('skip: completing a session with a skipped exercise is accepted in one batch',async()=>{
+ const store=db('patient');const batch=writeBatch(store);
+ const progress=[doneEntry(),skipEntry({skipReason:'pain'})];
+ batch.set(doc(store,'exerciseAssignments','patient'),{status:'completed',completedCorrectReps:7,totalCompletedReps:9,progressPercentage:100,exerciseProgress:progress,completedAt:serverTimestamp(),lastUpdatedAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});
+ batch.set(doc(store,'assessmentSessions','patient_existing'),{status:'completed',exercises:progress,totalReps:9,totalCorrectReps:7,completedAt:serverTimestamp(),endedAt:serverTimestamp()},{merge:true});
+ await assertSucceeds(batch.commit());
+ assert.equal((await getDoc(doc(store,'assessmentSessions','patient_existing'))).data().exercises[1].skipReason,'pain');
+});
+
+test('skip: completing a session where every exercise was skipped is accepted',async()=>{
+ const store=db('patient');const batch=writeBatch(store);
+ const progress=[skipEntry({completedCorrectReps:0,completedTotalReps:0,skipReason:'tired'}),skipEntry({exercise:'squat',name:'Squat',completedCorrectReps:0,completedTotalReps:0,skipReason:'other',skipNote:'no space'})];
+ batch.set(doc(store,'exerciseAssignments','patient'),{status:'completed',completedCorrectReps:0,totalCompletedReps:0,progressPercentage:100,exerciseProgress:progress,completedAt:serverTimestamp(),lastUpdatedAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});
+ batch.set(doc(store,'assessmentSessions','patient_existing'),{status:'completed',exercises:progress,totalReps:0,totalCorrectReps:0,completedAt:serverTimestamp(),endedAt:serverTimestamp()},{merge:true});
+ await assertSucceeds(batch.commit());
+});
+
+test('skip: rules stay strict; patient still cannot add forbidden top-level skip/report fields',async()=>{
+ const store=db('patient');
+ await assertFails(updateDoc(doc(store,'exerciseAssignments','patient'),{skippedExercises:[skipEntry()]}));
+ await assertFails(updateDoc(doc(store,'assessmentSessions','patient_existing'),{report:{skipped:1}}));
+ const batch=writeBatch(store);
+ batch.set(doc(store,'exerciseAssignments','patient'),{status:'completed',exerciseProgress:[skipEntry()],skippedExercises:['heel_slide'],completedAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});
+ batch.set(doc(store,'assessmentSessions','patient_existing'),{status:'completed',exercises:[skipEntry()],completedAt:serverTimestamp()},{merge:true});
+ await assertFails(batch.commit());
+});

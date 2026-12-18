@@ -88,6 +88,14 @@ Limitations:
 - The one-arm elbow references come from a single source session (see the next sections) and are not clinically validated for any patient; passing synthetic tests does not establish accuracy on a phone.
 - Left/right identification relies on MediaPipe or ML Kit landmark indices, which still need on-device checks with mirroring and occlusion.
 
+## Skipping an assigned exercise (December 18, 2026)
+
+During an assigned session the patient can skip the current exercise with the skip button next to End. A dialog asks for one of eight reasons: pain, swelling or possible bleed, too tired, stiff or limited movement, equipment not available, camera cannot track me, not enough space, or other (with an optional note of up to 200 characters). For pain and possible bleed the dialog first tells the patient to stop, rest and contact their doctor or haemophilia centre if it continues; that wording should be reviewed by a clinician.
+
+The skip is stored on the exercise's progress entry as `status: "skipped"`, `skipReason` (a fixed code), `skipNote` (Other only) and `skippedAt`, keeping any reps already done. The entry is part of `exerciseAssignments/{patient}.exerciseProgress` and `assessmentSessions/{session}.exercises`, which the patient could already write, so Firestore rules and Functions are unchanged; emulator tests confirm the existing rules accept these writes. The session moves on to the next unfinished exercise, or ends as `completed` when none remain, including when every exercise was skipped. A paused session resumes at the first exercise that is neither completed nor skipped.
+
+The session report (patient and doctor) lists skipped exercises with the reason, the note and any correct reps done before skipping; pain and possible-bleed skips carry a warning icon. The session list shows a skipped count, and the doctor's assignment card marks skipped exercises. The server-generated `report` summary does not include skips.
+
 ## Review evidence and remaining validation
 
 - All 133 Flutter regression tests passed, including 15 direct tests of the six source-derived lower-body adapters. Static analysis found no issues in the 11 changed Flutter files. Whole-project analysis still reports existing issues in the inactive `lib_current_backup` directory.

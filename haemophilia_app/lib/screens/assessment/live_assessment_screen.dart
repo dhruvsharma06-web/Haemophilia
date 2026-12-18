@@ -31,9 +31,27 @@ import '../../services/backend_config.dart';
 import '../../services/notification_service.dart';
 import '../../utils/app_localizations.dart';
 import '../../utils/exercise_utils.dart';
+import '../../utils/exercise_skip.dart';
+import '../../widgets/skip_exercise_dialog.dart';
 import '../../widgets/exercise_demo/exercise_demo_dialog.dart';
 
 export '../../utils/wireframe_style.dart' show LiveLandmark;
+
+/// Exercise to move to after [current] is completed or skipped: the next one
+/// that is not already completed or skipped, or null when the session is done.
+int? skipAdvanceTarget(List<Map<String, dynamic>> progress, int current) =>
+    nextUnfinishedIndex(progress, current + 1);
+
+/// Index a resumed session starts at: [start], moved past finished (completed
+/// or skipped) exercises, never beyond the last entry.
+int resumeIndex(List<Map<String, dynamic>> progress, int start) {
+  var index = start;
+  while (index < progress.length - 1 &&
+      isExerciseFinished(progress[index]['status'])) {
+    index++;
+  }
+  return index;
+}
 
 // ================================================================
 // BACKGROUND ISOLATE FRAME CONVERSION (ULTRA-FAST YUV420 -> JPEG)
@@ -232,6 +250,7 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
 
   bool _assignedMode = false;
   bool _switchingExercise = false;
+  bool _skipDialogOpen = false;
   bool _completed = false;
   bool _safetyAccepted = false;
   bool _sessionStarted = false;
@@ -409,17 +428,17 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
         savedProgress,
       );
       if (savedProgress != null && savedProgress.isNotEmpty) {
-        while (_currentAssignedIndex < _exerciseProgress.length - 1 &&
-            _exerciseProgress[_currentAssignedIndex]['status'] == 'completed') {
-          _currentAssignedIndex++;
-        }
+        _currentAssignedIndex = resumeIndex(
+          _exerciseProgress,
+          _currentAssignedIndex,
+        );
         final progress = _exerciseProgress[_currentAssignedIndex];
         _currentCorrectReps = _toInt(progress['completedCorrectReps']);
         _currentTotalReps = _toInt(progress['completedTotalReps']);
       }
       _repCount = _currentTotalReps;
       final current = _exerciseProgress[_currentAssignedIndex];
-      if (current['status'] != 'completed') {
+      if (!isExerciseFinished(current['status'])) {
         current['status'] = 'in_progress';
         current['completedCorrectReps'] = _currentCorrectReps;
         current['completedTotalReps'] = _currentTotalReps;
@@ -1211,17 +1230,71 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
   }
 
   Future<void> _handleAssignedTargetReached() async {
-    final bool hasNext = _currentAssignedIndex + 1 < _assignedExercises.length;
+    final target = skipAdvanceTarget(_exerciseProgress, _currentAssignedIndex);
 
-    if (!hasNext) {
+    if (target == null) {
       await _completeAssignedSession();
     } else {
-      await _switchToNextAssignedExercise();
+      await _switchToNextAssignedExercise(target);
     }
   }
 
-  Future<void> _switchToNextAssignedExercise() async {
-    final nextIndex = _currentAssignedIndex + 1;
+  bool get _canSkipExercise =>
+      _assignedMode &&
+      !_completed &&
+      !_isExitingOrSaving &&
+      !_switchingExercise &&
+      !_skipDialogOpen &&
+      _currentAssignedIndex < _exerciseProgress.length &&
+      !isExerciseFinished(_exerciseProgress[_currentAssignedIndex]['status']);
+
+  Future<void> _skipCurrentExercise() async {
+    if (!_canSkipExercise) return;
+    final index = _currentAssignedIndex;
+    setState(() => _skipDialogOpen = true);
+    SkipDecision? decision;
+    try {
+      decision = await showSkipExerciseDialog(
+        context,
+        exerciseName: _currentAssignedExercise(),
+      );
+    } finally {
+      if (mounted) setState(() => _skipDialogOpen = false);
+    }
+    if (decision == null || !mounted) return;
+    // A rep may have finished the exercise (or the session ended) meanwhile.
+    if (_completed ||
+        _isExitingOrSaving ||
+        _switchingExercise ||
+        index != _currentAssignedIndex ||
+        isExerciseFinished(_exerciseProgress[index]['status'])) {
+      return;
+    }
+    _switchingExercise = true;
+    final entry = Map<String, dynamic>.from(_exerciseProgress[index])
+      ..['completedCorrectReps'] = _currentCorrectReps
+      ..['completedTotalReps'] = _currentTotalReps;
+    _exerciseProgress[index] = {
+      ...markExerciseSkipped(entry, decision),
+      'skippedAt': Timestamp.now(),
+    };
+    debugPrint(
+      'Exercise skipped: index=$index exercise=${_currentAssignedExercise()} reason=${decision.reason}',
+    );
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(SnackBar(content: Text(tr('Exercise skipped.'))));
+
+    final target = skipAdvanceTarget(_exerciseProgress, index);
+    if (target == null) {
+      await _completeAssignedSession();
+    } else {
+      await _switchToNextAssignedExercise(target);
+    }
+  }
+
+  Future<void> _switchToNextAssignedExercise([int? targetIndex]) async {
+    final nextIndex = targetIndex ?? _currentAssignedIndex + 1;
     if (nextIndex >= _assignedExercises.length) {
       _switchingExercise = false;
       return;
@@ -2281,7 +2354,9 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
             }
           }
 
-          final bool hasCompletedAny = completedExercisesCount > 0;
+          final bool hasCompletedAny =
+              completedExercisesCount > 0 ||
+              _exerciseProgress.any((e) => e['status'] == kSkippedStatus);
           final target = _totalTargetCorrectReps;
           final progressPct = target > 0
               ? (accumulatedCorrectReps / target).clamp(0.0, 1.0) * 100
@@ -3202,9 +3277,27 @@ class _LiveAssessmentScreenState extends State<LiveAssessmentScreen>
             ),
           ),
 
+        // Skip the current exercise (assigned sessions only).
+        if (_canSkipExercise)
+          Positioned(
+            left: 20,
+            bottom: _isCompactView ? 9 : 14,
+            child: IconButton.filled(
+              key: const ValueKey('skip-exercise-button'),
+              style: IconButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                backgroundColor: Colors.white.withValues(alpha: 0.22),
+                foregroundColor: Colors.white,
+              ),
+              tooltip: tr('Skip exercise'),
+              onPressed: _skipCurrentExercise,
+              icon: const Icon(Icons.skip_next_rounded),
+            ),
+          ),
+
         // End assessment button.
         Positioned(
-          left: _isCompactView ? null : 20,
+          left: _isCompactView ? null : (_canSkipExercise ? 76 : 20),
           right: 20,
           bottom: 14,
           child: SizedBox(
