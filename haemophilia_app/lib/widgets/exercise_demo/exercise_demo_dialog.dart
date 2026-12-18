@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../utils/app_localizations.dart';
 import '../../utils/exercise_utils.dart';
+import 'camera_setup.dart';
 import 'exercise_demo.dart';
 import 'exercise_demo_model.dart';
 import '../exercise_thresholds.dart';
@@ -127,6 +128,12 @@ Future<void> showExerciseDemoDialog(
                         isDark: isDark,
                       ),
 
+                      const SizedBox(height: 12),
+                      CameraSetupCard(
+                        exercise: exerciseName,
+                        side: side,
+                        dark: isDark,
+                      ),
                       const SizedBox(height: 10),
                       ExerciseThresholds(
                         exercise: exerciseName,

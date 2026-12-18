@@ -184,6 +184,56 @@ const onDeviceHindi = <String, String>{
       'हर बांह के लिए व्यक्ति-विशेष संदर्भ',
   'Doctor-set target replaces the person-specific reference.':
       'डॉक्टर का तय लक्ष्य व्यक्ति-विशेष संदर्भ की जगह लागू है।',
+  // Camera setup in the How to perform dialog (camera_setup.dart).
+  'Camera setup': 'कैमरा कैसे लगाएं',
+  'Position': 'स्थिति',
+  'Camera view': 'कैमरे की दिशा',
+  'Distance from camera': 'कैमरे से दूरी',
+  'Phone height': 'फ़ोन की ऊंचाई',
+  'Keep visible': 'यह दिखना चाहिए',
+  'Standing': 'खड़े होकर',
+  'Sitting on a firm chair': 'मज़बूत कुर्सी पर बैठकर',
+  'Lying on your back': 'पीठ के बल लेटकर',
+  'Front view: face the camera.': 'सामने से: कैमरे की ओर मुंह करें।',
+  'Side view: turn side-on to the camera.':
+      'बगल से: अपना एक बगल कैमरे की ओर करें।',
+  'Front oblique view: face the camera, then turn about 30–45° to one side.':
+      'सामने से थोड़ा तिरछा: कैमरे की ओर मुंह करें, फिर लगभग 30–45° एक ओर घूमें।',
+  'About 2.5–3 m (8–10 ft)': 'लगभग 2.5–3 मीटर (8–10 फ़ुट)',
+  'About 2–2.5 m (7–8 ft)': 'लगभग 2–2.5 मीटर (7–8 फ़ुट)',
+  'About 1.5–2 m (5–7 ft)': 'लगभग 1.5–2 मीटर (5–7 फ़ुट)',
+  'Waist height': 'कमर की ऊंचाई',
+  'Chest height': 'छाती की ऊंचाई',
+  'Knee height (about seat height)': 'घुटने की ऊंचाई (लगभग कुर्सी की सीट जितनी)',
+  'Low, level with the surface you lie on':
+      'नीचे, जिस सतह पर आप लेटे हैं उसके बराबर',
+  'Your whole body, head to feet': 'पूरा शरीर, सिर से पैर तक',
+  'Head to knees, with room above your hands when your arms are raised':
+      'सिर से घुटनों तक, और हाथ ऊपर उठाने पर हाथों के ऊपर भी जगह',
+  'Head to hips, with both arms and hands':
+      'सिर से कूल्हों तक, दोनों बांहें और हाथ सहित',
+  'Your working leg from hip to foot': 'व्यायाम वाला पैर, कूल्हे से पंजे तक',
+  'Your whole leg from hip to heel': 'पूरा पैर, कूल्हे से एड़ी तक',
+  'Turn so your left arm is nearer the camera.':
+      'ऐसे घूमें कि आपकी बाईं बांह कैमरे के पास हो।',
+  'Turn so your right arm is nearer the camera.':
+      'ऐसे घूमें कि आपकी दाईं बांह कैमरे के पास हो।',
+  'Turn so your left leg is nearer the camera.':
+      'ऐसे घूमें कि आपका बायां पैर कैमरे के पास हो।',
+  'Turn so your right leg is nearer the camera.':
+      'ऐसे घूमें कि आपका दायां पैर कैमरे के पास हो।',
+  'Put the phone on a stable stand or lean it against something firm so it does not move.':
+      'फ़ोन को किसी स्थिर स्टैंड पर रखें या किसी मज़बूत चीज़ से टिकाएं ताकि वह हिले नहीं।',
+  'Use good light from the front. Avoid a bright window or lamp behind you.':
+      'सामने से अच्छी रोशनी रखें। अपने पीछे तेज़ रोशनी वाली खिड़की या लैंप न रखें।',
+  'Clear the space around you and make sure only you are in the picture.':
+      'अपने आसपास जगह खाली करें और ध्यान रखें कि तस्वीर में केवल आप हों।',
+  'Wear fitted clothes so your joints are easy to see.':
+      'फिट कपड़े पहनें ताकि आपके जोड़ आसानी से दिखें।',
+  'Check the preview before you start. If any part listed above is cut off, move back or adjust the phone.':
+      'शुरू करने से पहले प्रीव्यू देखें। ऊपर बताया कोई हिस्सा कटा हो तो पीछे हटें या फ़ोन ठीक करें।',
+  'Distances are a starting point. Move closer or further until everything listed fits inside the preview.':
+      'दूरी केवल शुरुआत के लिए है। आगे या पीछे होकर देखें कि बताया गया सब कुछ प्रीव्यू में आ जाए।',
   // Skipping an assigned exercise (lib/utils/exercise_skip.dart).
   'Skip exercise': 'व्यायाम छोड़ें',
   'Why are you skipping this exercise?': 'आप यह व्यायाम क्यों छोड़ रहे हैं?',

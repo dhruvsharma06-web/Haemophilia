@@ -96,6 +96,10 @@ The skip is stored on the exercise's progress entry as `status: "skipped"`, `ski
 
 The session report (patient and doctor) lists skipped exercises with the reason, the note and any correct reps done before skipping; pain and possible-bleed skips carry a warning icon. The session list shows a skipped count, and the doctor's assignment card marks skipped exercises. The server-generated `report` summary does not include skips.
 
+## Camera setup instructions (December 18, 2026)
+
+The How to perform dialog now opens with a "Camera setup" card for each exercise (`lib/widgets/exercise_demo/camera_setup.dart`): body position, camera view, distance, phone height, which body parts must stay visible, and, when the doctor assigned a side, which arm or leg should face the camera, plus general tips on a steady phone, lighting, clear space and fitted clothing. The view and visible body parts follow what each engine checks (front view for the shoulder and assisted-elbow exercises, front oblique for elbow flexion & extension, side view with the whole body for squats and hip to heel or foot for the other leg exercises). The distances and phone heights are practical starting points for a typical phone camera, not measured requirements; no camera distance was recorded with the supplied threshold data, and they should be checked on the phone and adjusted.
+
 ## Review evidence and remaining validation
 
 - All 133 Flutter regression tests passed, including 15 direct tests of the six source-derived lower-body adapters. Static analysis found no issues in the 11 changed Flutter files. Whole-project analysis still reports existing issues in the inactive `lib_current_backup` directory.
