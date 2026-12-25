@@ -147,6 +147,7 @@ class AssessmentHistoryService {
       'angularSpeed': _number(rep['angular_speed']),
       'scoreKind': rep['score_kind']?.toString(),
       'hand': rep['hand']?.toString(),
+      if (rep['side'] != null) 'side': rep['side'],
       'feedbackDetails': rep['feedback_details'],
       'angleTrace': rep['angle_trace'],
       'experimental': rep['experimental'] == true,

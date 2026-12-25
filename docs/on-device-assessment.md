@@ -57,6 +57,49 @@ A repetition is centre → extreme → centre → opposite extreme, either side 
 
 The same device-validation caveat as the elbow applies, and it matters more here: the report asks for review of representative recordings covering both directions, varied camera distance, body proportions, reduced range, incorrect posture and occlusion before enabling these rules for patients. Single-camera depth estimates can make forearm rotation noisy.
 
+## Single-side mode (December 18, 2026)
+
+A doctor can now assign some exercises to one side only. The assigned exercise entry carries an optional `side: "left" | "right"`. The field is written only when the doctor picks a side; an entry without it behaves exactly as before, and a golden regression test, generated from unchanged `origin/main`, checks that the engines give identical output when no side is set. An unrecognised value is treated as absent and logged once in debug builds. Firestore rules and the activation Function copy exercise entries whole, so no rule or Function change was needed.
+
+| Exercise | Options in the assign screen | Effect when a side is set |
+|---|---|---|
+| Elbow flexion & extension | Both arms (default), Left arm, Right arm | Only the chosen arm is graded |
+| Assisted elbow flexion | Alternate arms (default), Left arm only, Right arm only | The working arm never switches |
+| Heel slide, straight leg raise, seated knee extension, terminal knee extension | Either leg (auto, default), Left leg, Right leg | The tracked leg never switches |
+| Squat, mini squat, assisted shoulder flexion, shoulder rotation | No option | Unchanged |
+
+The bar and wand exercises stay bilateral; `docs/single-side-bilateral-proposal.md` describes what a single-side version would need and is not implemented.
+
+Engine behaviour:
+
+- **Elbow flexion & extension, one arm.** `ElbowWorldAssessment(side:)` uses only that arm's person-specific extension, flexion, ROM and return-error references, with the same filter, holds and numerical tolerance. The bilateral angle and ROM difference checks are skipped, and the repetition records `bilateral_checks: "not_applicable"`. The form score is the mean of the return and target components, because there is no posture component.
+- **Assisted elbow flexion, one arm.** All three engine-level arm switches (supported-rest swap, motion-based switch, role-swap correction) are disabled. If the other arm does the work, the movement is not counted, tracking resets and the patient is told "Use your left/right arm for this exercise."
+- **Single-leg exercises.** The leg is fixed from the first frame; automatic leg selection and the motion-based switch are skipped. If that leg is not visible, the patient is asked to show it.
+
+The live screen adds the side to the stage line, shows only the active arm's angle tile, and the demo and threshold panels state the side and the one-arm thresholds.
+
+Saved data: each repetition of the six side-capable exercises stores `side: "left" | "right" | "both"` next to the existing `hand`, where `both` means no side was locked. A one-arm elbow repetition also stores `arm_metrics` for that arm only, `bilateral_metrics: null`, `required_<side>_target`, `<side>_range_of_motion` and `<side>_peak_angle`. Other exercises' saved fields are unchanged.
+
+Calibration: per-side settings live in `users/{patient}/calibrations/{exercise}__left` and `__right`. A sided session reads the side document first, then the exercise's default document, then the standard rule. Adaptive targets in a sided session use only repetitions of the same side; an unlocked session leaves out repetitions recorded as `left` or `right`, so one-side practice does not shift the two-sided baseline. Elbow flexion & extension still has no default or adaptive setting. Per arm, a doctor may set a **manual** flexion target `T`, applied as `T' = clamp(T, flexion reference, extension reference - 15°)` with minimum ROM `min(arm ROM reference, max(15°, 0.8 × (extension reference - T')))`; at the reference itself the reference ROM is kept. The extension and return-error references do not change. Such repetitions record `threshold_override` with `source: "doctor_manual_per_arm"`. This replaces a person-specific candidate reference; it is not a clinical target.
+
+Limitations:
+
+- An assignment holds one entry per exercise, so a session cannot ask for the same exercise on the left and then on the right.
+- The one-arm elbow references come from a single source session (see the next sections) and are not clinically validated for any patient; passing synthetic tests does not establish accuracy on a phone.
+- Left/right identification relies on MediaPipe or ML Kit landmark indices, which still need on-device checks with mirroring and occlusion.
+
+## Skipping an assigned exercise (December 18, 2026)
+
+During an assigned session the patient can skip the current exercise with the skip button next to End. A dialog asks for one of eight reasons: pain, swelling or possible bleed, too tired, stiff or limited movement, equipment not available, camera cannot track me, not enough space, or other (with an optional note of up to 200 characters). For pain and possible bleed the dialog first tells the patient to stop, rest and contact their doctor or haemophilia centre if it continues; that wording should be reviewed by a clinician.
+
+The skip is stored on the exercise's progress entry as `status: "skipped"`, `skipReason` (a fixed code), `skipNote` (Other only) and `skippedAt`, keeping any reps already done. The entry is part of `exerciseAssignments/{patient}.exerciseProgress` and `assessmentSessions/{session}.exercises`, which the patient could already write, so Firestore rules and Functions are unchanged; emulator tests confirm the existing rules accept these writes. The session moves on to the next unfinished exercise, or ends as `completed` when none remain, including when every exercise was skipped. A paused session resumes at the first exercise that is neither completed nor skipped.
+
+The session report (patient and doctor) lists skipped exercises with the reason, the note and any correct reps done before skipping; pain and possible-bleed skips carry a warning icon. The session list shows a skipped count, and the doctor's assignment card marks skipped exercises. The server-generated `report` summary does not include skips.
+
+## Camera setup instructions (December 18, 2026)
+
+The How to perform dialog now opens with a "Camera setup" card for each exercise (`lib/widgets/exercise_demo/camera_setup.dart`): body position, camera view, distance, phone height, which body parts must stay visible, and, when the doctor assigned a side, which arm or leg should face the camera, plus general tips on a steady phone, lighting, clear space and fitted clothing. The view and visible body parts follow what each engine checks (front view for the shoulder and assisted-elbow exercises, front oblique for elbow flexion & extension, side view with the whole body for squats and hip to heel or foot for the other leg exercises). The distances and phone heights are practical starting points for a typical phone camera, not measured requirements; no camera distance was recorded with the supplied threshold data, and they should be checked on the phone and adjusted.
+
 ## Review evidence and remaining validation
 
 - All 133 Flutter regression tests passed, including 15 direct tests of the six source-derived lower-body adapters. Static analysis found no issues in the 11 changed Flutter files. Whole-project analysis still reports existing issues in the inactive `lib_current_backup` directory.

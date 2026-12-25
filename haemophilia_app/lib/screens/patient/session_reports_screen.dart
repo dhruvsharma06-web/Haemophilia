@@ -5,11 +5,13 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../../utils/app_localizations.dart';
+import '../../utils/exercise_skip.dart';
 import '../../utils/exercise_utils.dart';
 import '../../services/session_feedback_service.dart';
 import '../../utils/firebase_errors.dart';
 import '../support/help_screen.dart';
 import '../../widgets/rep_movement_stats.dart';
+import '../../widgets/skipped_exercises_section.dart';
 
 class SessionReportsScreen extends StatelessWidget {
   final String patientId;
@@ -85,6 +87,7 @@ class SessionReportCard extends StatelessWidget {
   Widget build(BuildContext context) {
     AppLocaleScope.of(context);
     final time = data['completedAt'] ?? data['startedAt'];
+    final skipped = skippedCountLabel(data['exercises']);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: ListTile(
@@ -95,7 +98,8 @@ class SessionReportCard extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
         ),
         subtitle: Text(
-          '${time is Timestamp ? readableDate(time.toDate()) : ''} · ${trStatus(data['status']?.toString())}',
+          '${time is Timestamp ? readableDate(time.toDate()) : ''} · ${trStatus(data['status']?.toString())}'
+          '${skipped.isEmpty ? '' : ' · $skipped'}',
         ),
         trailing: const Icon(Icons.chevron_right),
         onTap: onTap,
@@ -215,6 +219,10 @@ class _SessionReportDetailState extends State<SessionReportDetail> {
                     title: tr('Automated session feedback'),
                     children: [Text(feedback.brief)],
                   ),
+                  if (skippedExercises(session['exercises']).isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    SkippedExercisesSection(entries: session['exercises']),
+                  ],
                   if (detailed) ...[
                     const SizedBox(height: 12),
                     _ReportSection(

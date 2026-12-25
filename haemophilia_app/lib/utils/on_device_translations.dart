@@ -128,6 +128,135 @@ const onDeviceHindi = <String, String>{
   'RETURN': 'वापसी',
   'MOVEMENT SCORE': 'गतिविधि स्कोर',
   'Both arms': 'दोनों हाथ',
+  // Single-side exercise mode (doctor choice and patient display).
+  'Side': 'पक्ष',
+  'Left arm': 'बायां हाथ',
+  'Right arm': 'दायां हाथ',
+  'Left arm only': 'केवल बायां हाथ',
+  'Right arm only': 'केवल दायां हाथ',
+  'Alternate arms': 'दोनों हाथ बारी-बारी से',
+  'Left leg': 'बायां पैर',
+  'Right leg': 'दायां पैर',
+  'Either leg (auto)': 'कोई भी पैर (स्वचालित)',
+  // Single-side engine feedback.
+  'Bend your left elbow within your comfortable range.':
+      'अपनी बाईं कोहनी को अपनी आरामदायक सीमा में मोड़ें।',
+  'Bend your right elbow within your comfortable range.':
+      'अपनी दाईं कोहनी को अपनी आरामदायक सीमा में मोड़ें।',
+  'Hold your left elbow at its candidate flexion reference.':
+      'अपनी बाईं कोहनी को दिखाए गए मोड़ के लक्ष्य पर थोड़ा रोकें।',
+  'Hold your right elbow at its candidate flexion reference.':
+      'अपनी दाईं कोहनी को दिखाए गए मोड़ के लक्ष्य पर थोड़ा रोकें।',
+  'Return your left elbow to its starting extension.':
+      'अपनी बाईं कोहनी को उसकी शुरुआती सीधी स्थिति में लौटाएं।',
+  'Return your right elbow to its starting extension.':
+      'अपनी दाईं कोहनी को उसकी शुरुआती सीधी स्थिति में लौटाएं।',
+  'Hold your left elbow extended to establish a starting position.':
+      'शुरुआती स्थिति तय करने के लिए अपनी बाईं कोहनी सीधी रखकर स्थिर रहें।',
+  'Hold your right elbow extended to establish a starting position.':
+      'शुरुआती स्थिति तय करने के लिए अपनी दाईं कोहनी सीधी रखकर स्थिर रहें।',
+  'Left elbow candidate target held and return completed.':
+      'बाईं कोहनी दिखाए गए लक्ष्य पर रुकी और शुरुआती स्थिति में वापस लौटी।',
+  'Right elbow candidate target held and return completed.':
+      'दाईं कोहनी दिखाए गए लक्ष्य पर रुकी और शुरुआती स्थिति में वापस लौटी।',
+  'Show your left shoulder, elbow and wrist clearly to the camera.':
+      'अपना बायां कंधा, कोहनी और कलाई कैमरे में स्पष्ट दिखाएं।',
+  'Show your right shoulder, elbow and wrist clearly to the camera.':
+      'अपना दायां कंधा, कोहनी और कलाई कैमरे में स्पष्ट दिखाएं।',
+  'Movement timed out. Hold your left elbow extended to restart.':
+      'समय समाप्त हो गया। फिर से शुरू करने के लिए अपनी बाईं कोहनी सीधी रखें।',
+  'Movement timed out. Hold your right elbow extended to restart.':
+      'समय समाप्त हो गया। फिर से शुरू करने के लिए अपनी दाईं कोहनी सीधी रखें।',
+  'Use your left arm for this exercise.':
+      'इस व्यायाम के लिए अपने बाएं हाथ का उपयोग करें।',
+  'Use your right arm for this exercise.':
+      'इस व्यायाम के लिए अपने दाएं हाथ का उपयोग करें।',
+  'Show your left leg clearly, then return to the starting position.':
+      'अपना बायां पैर कैमरे में स्पष्ट दिखाएं, फिर शुरुआती स्थिति में लौटें।',
+  'Show your right leg clearly, then return to the starting position.':
+      'अपना दायां पैर कैमरे में स्पष्ट दिखाएं, फिर शुरुआती स्थिति में लौटें।',
+  'Per-arm manual target only. It overrides a person-specific reference, not a clinical target.': 'केवल हर बांह के लिए अलग मैनुअल लक्ष्य। यह एक व्यक्ति-विशेष संदर्भ को बदलता है, यह चिकित्सकीय लक्ष्य नहीं है।',
+  'Person-specific reference': 'व्यक्ति-विशेष संदर्भ',
+  'Allowed range': 'अनुमत सीमा',
+  'Enter a target within the allowed range.':
+      'अनुमत सीमा के भीतर लक्ष्य दर्ज करें।',
+  'Person-specific reference for each arm':
+      'हर बांह के लिए व्यक्ति-विशेष संदर्भ',
+  'Doctor-set target replaces the person-specific reference.':
+      'डॉक्टर का तय लक्ष्य व्यक्ति-विशेष संदर्भ की जगह लागू है।',
+  // Camera setup in the How to perform dialog (camera_setup.dart).
+  'Camera setup': 'कैमरा कैसे लगाएं',
+  'Position': 'स्थिति',
+  'Camera view': 'कैमरे की दिशा',
+  'Distance from camera': 'कैमरे से दूरी',
+  'Phone height': 'फ़ोन की ऊंचाई',
+  'Keep visible': 'यह दिखना चाहिए',
+  'Standing': 'खड़े होकर',
+  'Sitting on a firm chair': 'मज़बूत कुर्सी पर बैठकर',
+  'Lying on your back': 'पीठ के बल लेटकर',
+  'Front view: face the camera.': 'सामने से: कैमरे की ओर मुंह करें।',
+  'Side view: turn side-on to the camera.':
+      'बगल से: अपना एक बगल कैमरे की ओर करें।',
+  'Front oblique view: face the camera, then turn about 30–45° to one side.':
+      'सामने से थोड़ा तिरछा: कैमरे की ओर मुंह करें, फिर लगभग 30–45° एक ओर घूमें।',
+  'About 2.5–3 m (8–10 ft)': 'लगभग 2.5–3 मीटर (8–10 फ़ुट)',
+  'About 2–2.5 m (7–8 ft)': 'लगभग 2–2.5 मीटर (7–8 फ़ुट)',
+  'About 1.5–2 m (5–7 ft)': 'लगभग 1.5–2 मीटर (5–7 फ़ुट)',
+  'Waist height': 'कमर की ऊंचाई',
+  'Chest height': 'छाती की ऊंचाई',
+  'Knee height (about seat height)': 'घुटने की ऊंचाई (लगभग कुर्सी की सीट जितनी)',
+  'Low, level with the surface you lie on':
+      'नीचे, जिस सतह पर आप लेटे हैं उसके बराबर',
+  'Your whole body, head to feet': 'पूरा शरीर, सिर से पैर तक',
+  'Head to knees, with room above your hands when your arms are raised':
+      'सिर से घुटनों तक, और हाथ ऊपर उठाने पर हाथों के ऊपर भी जगह',
+  'Head to hips, with both arms and hands':
+      'सिर से कूल्हों तक, दोनों बांहें और हाथ सहित',
+  'Your working leg from hip to foot': 'व्यायाम वाला पैर, कूल्हे से पंजे तक',
+  'Your whole leg from hip to heel': 'पूरा पैर, कूल्हे से एड़ी तक',
+  'Turn so your left arm is nearer the camera.':
+      'ऐसे घूमें कि आपकी बाईं बांह कैमरे के पास हो।',
+  'Turn so your right arm is nearer the camera.':
+      'ऐसे घूमें कि आपकी दाईं बांह कैमरे के पास हो।',
+  'Turn so your left leg is nearer the camera.':
+      'ऐसे घूमें कि आपका बायां पैर कैमरे के पास हो।',
+  'Turn so your right leg is nearer the camera.':
+      'ऐसे घूमें कि आपका दायां पैर कैमरे के पास हो।',
+  'Put the phone on a stable stand or lean it against something firm so it does not move.':
+      'फ़ोन को किसी स्थिर स्टैंड पर रखें या किसी मज़बूत चीज़ से टिकाएं ताकि वह हिले नहीं।',
+  'Use good light from the front. Avoid a bright window or lamp behind you.':
+      'सामने से अच्छी रोशनी रखें। अपने पीछे तेज़ रोशनी वाली खिड़की या लैंप न रखें।',
+  'Clear the space around you and make sure only you are in the picture.':
+      'अपने आसपास जगह खाली करें और ध्यान रखें कि तस्वीर में केवल आप हों।',
+  'Wear fitted clothes so your joints are easy to see.':
+      'फिट कपड़े पहनें ताकि आपके जोड़ आसानी से दिखें।',
+  'Check the preview before you start. If any part listed above is cut off, move back or adjust the phone.':
+      'शुरू करने से पहले प्रीव्यू देखें। ऊपर बताया कोई हिस्सा कटा हो तो पीछे हटें या फ़ोन ठीक करें।',
+  'Distances are a starting point. Move closer or further until everything listed fits inside the preview.':
+      'दूरी केवल शुरुआत के लिए है। आगे या पीछे होकर देखें कि बताया गया सब कुछ प्रीव्यू में आ जाए।',
+  // Skipping an assigned exercise (lib/utils/exercise_skip.dart).
+  'Skip exercise': 'व्यायाम छोड़ें',
+  'Why are you skipping this exercise?': 'आप यह व्यायाम क्यों छोड़ रहे हैं?',
+  'Choose a reason': 'कारण चुनें',
+  'Pain': 'दर्द',
+  'Swelling or possible bleed': 'सूजन या संभावित रक्तस्राव',
+  'Too tired': 'बहुत थकान',
+  'Stiff or limited movement': 'अकड़न या सीमित गति',
+  'Equipment not available': 'उपकरण उपलब्ध नहीं है',
+  'Camera cannot track me': 'कैमरा मुझे ट्रैक नहीं कर पा रहा',
+  'Not enough space': 'पर्याप्त जगह नहीं है',
+  'Other reason': 'अन्य कारण',
+  'Add a short note (optional)': 'छोटा नोट जोड़ें (वैकल्पिक)',
+  'Stop this exercise and rest. If the pain or swelling continues, or you think you may have a bleed, contact your doctor or haemophilia centre.':
+      'यह व्यायाम रोकें और आराम करें। अगर दर्द या सूजन बनी रहे, या आपको लगे कि रक्तस्राव हो सकता है, तो अपने डॉक्टर या हीमोफीलिया केंद्र से संपर्क करें।',
+  'Skipped exercises': 'छोड़े गए व्यायाम',
+  'Skipped': 'छोड़ा गया',
+  'skipped': 'छोड़े गए',
+  'Note': 'नोट',
+  'Correct reps before skipping': 'छोड़ने से पहले सही रेप्स',
+  'Exercise skipped.': 'व्यायाम छोड़ दिया गया।',
+  'Left arm visible': 'बायां हाथ दिख रहा है',
+  'Right arm visible': 'दायां हाथ दिख रहा है',
   'Front oblique view': 'सामने से थोड़ा बगल की ओर कैमरा',
   'Neutral position': 'शुरुआती सामान्य स्थिति',
   'Angle targets and stages': 'लक्ष्य कोण और चरण',

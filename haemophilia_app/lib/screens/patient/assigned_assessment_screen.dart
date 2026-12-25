@@ -7,9 +7,54 @@ import 'package:flutter/material.dart';
 import '../assessment/live_assessment_screen.dart';
 import '../../utils/app_localizations.dart';
 import '../../utils/exercise_utils.dart';
+import '../../utils/exercise_skip.dart';
 import '../../utils/schedule_utils.dart';
 import '../../services/due_session_service.dart';
 import '../../widgets/exercise_demo/exercise_demo_dialog.dart';
+
+/// Opens the "How to perform" demo for an assigned exercise entry, including
+/// the side the doctor assigned (if any).
+Future<void> showAssignedExerciseDemo(
+  BuildContext context,
+  Map<String, dynamic> entry,
+) => showExerciseDemoDialog(
+  context,
+  exerciseName: entry['exercise'].toString(),
+  side: ExerciseSide.fromEntry(entry),
+);
+
+/// Skip reason code of a saved progress entry, or null when not skipped.
+String? skippedReasonOf(Map<String, dynamic> entry) => entry['status'] ==
+        kSkippedStatus
+    ? (SkipReason.all.contains(entry['skipReason'])
+          ? entry['skipReason'] as String
+          : SkipReason.other)
+    : null;
+
+/// Grey "Skipped" line with the reason shown for a skipped exercise.
+class SkippedExerciseLine extends StatelessWidget {
+  final String reason;
+  const SkippedExerciseLine({super.key, required this.reason});
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Icon(Icons.skip_next_rounded, size: 14, color: Colors.grey.shade700),
+      const SizedBox(width: 4),
+      Expanded(
+        child: AppText(
+          '${tr('Skipped')} · ${tr(SkipReason.label(reason))}',
+          softWrap: true,
+          style: TextStyle(
+            color: Colors.grey.shade700,
+            fontSize: 11.5,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ),
+    ],
+  );
+}
 
 class AssignedAssessmentScreen extends StatefulWidget {
   const AssignedAssessmentScreen({super.key});
@@ -276,6 +321,21 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
     }
   }
 
+  /// Exercise a paused session resumes at, never a completed or skipped one.
+  int get _resumeExerciseIndex {
+    if (!_isPaused || _exercises.isEmpty) return 0;
+    final saved = _savedExerciseIndex.clamp(0, _exercises.length - 1);
+    final progress = _savedExerciseProgress;
+    return progress == null ? saved : resumeIndex(progress, saved);
+  }
+
+  /// Saved skip reason for [index], or null when it was not skipped.
+  String? _skippedReasonAt(int index) {
+    final progress = _savedExerciseProgress;
+    if (!_isPaused || progress == null || index >= progress.length) return null;
+    return skippedReasonOf(progress[index]);
+  }
+
   Future<void> _startAssessment() async {
     if (_exercises.isEmpty) return;
 
@@ -320,9 +380,7 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
       'AssignedAssessment: launching session $sessionId (isPaused: $_isPaused, sessionName: $_sessionName)',
     );
 
-    final initialIndex = _isPaused
-        ? _savedExerciseIndex.clamp(0, _exercises.length - 1)
-        : 0;
+    final initialIndex = _resumeExerciseIndex;
     final exerciseToStart = _exercises[initialIndex]['exercise'].toString();
 
     int currentExCorrect = 0;
@@ -609,8 +667,20 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
 
                     final isWip = isWorkInProgressExercise(rawName);
 
-                    final isDone = _isPaused && index < _savedExerciseIndex;
-                    final isCurrent = _isPaused && index == _savedExerciseIndex;
+                    final skippedReason = _skippedReasonAt(index);
+                    final isSkipped = skippedReason != null;
+                    final resumeAt = _resumeExerciseIndex;
+                    final isDone =
+                        _isPaused && !isSkipped && index < resumeAt;
+                    final isCurrent =
+                        _isPaused && !isSkipped && index == resumeAt;
+                    final savedProgress = _savedExerciseProgress;
+                    final currentReps =
+                        resumeAt == _savedExerciseIndex ||
+                            savedProgress == null ||
+                            index >= savedProgress.length
+                        ? _savedCorrectReps
+                        : _toInt(savedProgress[index]['completedCorrectReps']);
 
                     return Card(
                       child: Padding(
@@ -621,7 +691,9 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
                               width: 42,
                               height: 42,
                               decoration: BoxDecoration(
-                                color: isDone
+                                color: isSkipped
+                                    ? Colors.grey.withValues(alpha: 0.15)
+                                    : isDone
                                     ? Colors.green.withValues(alpha: 0.12)
                                     : (isCurrent
                                           ? Colors.amber.withValues(alpha: 0.15)
@@ -629,7 +701,13 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               alignment: Alignment.center,
-                              child: isDone
+                              child: isSkipped
+                                  ? Icon(
+                                      Icons.skip_next_rounded,
+                                      color: Colors.grey.shade700,
+                                      size: 22,
+                                    )
+                                  : isDone
                                   ? const Icon(
                                       Icons.check,
                                       color: Colors.green,
@@ -688,7 +766,10 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
                                       ),
                                     ),
                                   ],
-                                  if (isDone) ...[
+                                  if (isSkipped) ...[
+                                    const SizedBox(height: 4),
+                                    SkippedExerciseLine(reason: skippedReason),
+                                  ] else if (isDone) ...[
                                     const SizedBox(height: 4),
                                     Row(
                                       children: [
@@ -723,7 +804,7 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
                                         const SizedBox(width: 4),
                                         Expanded(
                                           child: AppText(
-                                            '${tr('In Progress')} • $_savedCorrectReps/$target ${tr('correct reps')}',
+                                            '${tr('In Progress')} • $currentReps/$target ${tr('correct reps')}',
                                             softWrap: true,
                                             style: TextStyle(
                                               color: Colors.amber.shade900,
@@ -748,9 +829,9 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
                                   const SizedBox(height: 6),
                                   InkWell(
                                     onTap: () {
-                                      showExerciseDemoDialog(
+                                      showAssignedExerciseDemo(
                                         context,
-                                        exerciseName: rawName,
+                                        exercise,
                                       );
                                     },
                                     borderRadius: BorderRadius.circular(8),
@@ -789,10 +870,7 @@ class _AssignedAssessmentScreenState extends State<AssignedAssessmentScreen> {
                               ),
                               padding: EdgeInsets.zero,
                               onPressed: () {
-                                showExerciseDemoDialog(
-                                  context,
-                                  exerciseName: rawName,
-                                );
+                                showAssignedExerciseDemo(context, exercise);
                               },
                               tooltip: '${tr('How to perform')} ${tr(name)}',
                               icon: Icon(

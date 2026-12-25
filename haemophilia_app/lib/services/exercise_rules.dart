@@ -244,7 +244,15 @@ class _Point {
 /// Complete cycles with hysteresis, timed holds and loss-of-tracking guards.
 /// Pure Dart: no trained form classifier, network, image conversion or file writes.
 class ExerciseRulesAssessment {
-  final ElbowWorldAssessment _elbowWorld = ElbowWorldAssessment();
+  late final ElbowWorldAssessment _elbowWorld = ElbowWorldAssessment(
+    side: side,
+    flexionTarget: _elbowSideOverride(rule.id, calibration, side)
+        ? rule.target
+        : null,
+    minimumRom: _elbowSideOverride(rule.id, calibration, side)
+        ? rule.minimumRom
+        : null,
+  );
   final ShoulderRotationAssessment _shoulderRotation =
       ShoulderRotationAssessment(bilateralExternal: true, autoProtocol: true);
   final ExerciseRule rule;
@@ -278,6 +286,10 @@ class ExerciseRulesAssessment {
   double? _supportDistanceRatio, _supportContactRatio, _lastRepTime;
   bool _assistedWorld = false, _supportHeld = false;
   double? _supportEnterSince, _supportExitSince, _roleSwapSince;
+
+  /// Until when the locked-arm prompt stays visible after the other arm was
+  /// detected doing the work (not cleared by [resetTracking]).
+  double? _useLockedArmUntil;
   double _supportObservedSeconds = 0, _supportAssessedSeconds = 0;
   final Map<String, double> _armRestAngles = {}, _armRestSince = {};
   final Set<String> _errors = {};
@@ -288,22 +300,64 @@ class ExerciseRulesAssessment {
   /// Patient-specific target in use, or null for the standard rule.
   final CalibrationResult? calibration;
 
+  /// Side locked by the doctor (`left`/`right`), or null for today's default
+  /// (both arms, alternating arms, or automatic leg choice).
+  final String? side;
+
   ExerciseRulesAssessment(
     String exercise, {
     this.hand = 'Left',
     this.calibration,
-  }) : rule = _calibrated(ExerciseRule.forExercise(exercise), calibration);
+    String? side,
+  }) : side = ExerciseSide.parse(side, exercise),
+       rule = _calibrated(
+         ExerciseRule.forExercise(exercise),
+         calibration,
+         ExerciseSide.parse(side, exercise),
+       ) {
+    if (_lockedArm != null) hand = _lockedArm!;
+  }
+
+  /// Working arm fixed by the doctor for assisted elbow flexion, or null.
+  String? get _lockedArm =>
+      rule.id == kAssistedElbowFlexionV5 ? ExerciseSide.engineHand(side) : null;
+
+  bool get _lockedArmPromptActive =>
+      _useLockedArmUntil != null &&
+      _lastTime != null &&
+      _startedAt == null &&
+      _lastTime! < _useLockedArmUntil!;
+
+  /// Shown when a locked assisted-elbow session sees the other arm working.
+  String get _useLockedArmFeedback =>
+      'Use your ${_lockedArm == 'Right' ? 'right' : 'left'} arm for this exercise.';
 
   static ExerciseRule _calibrated(
     ExerciseRule base,
     CalibrationResult? calibration,
+    String? side,
   ) =>
       calibration == null ||
           !calibration.personalised ||
           calibration.exercise != base.id ||
-          !PatientCalibration.supports(base.id)
+          !(PatientCalibration.supports(base.id) ||
+              _elbowSideOverride(base.id, calibration, side))
       ? base
       : base.withTarget(calibration.target, calibration.minimumRom);
+
+  /// A doctor's per-arm manual elbow target applies only to a session locked
+  /// to that same arm.
+  static bool _elbowSideOverride(
+    String exercise,
+    CalibrationResult? calibration,
+    String? side,
+  ) =>
+      exercise == kElbowFlexionExtension &&
+      side != null &&
+      calibration != null &&
+      calibration.status == 'manual' &&
+      calibration.exercise == kElbowFlexionExtension &&
+      calibration.side == side;
 
   void resetTracking() {
     if (rule.id == kElbowFlexionExtension) _elbowWorld.resetTracking();
@@ -591,6 +645,7 @@ class ExerciseRulesAssessment {
       }
     }
     if (rule.id == kAssistedElbowFlexionV5 &&
+        _lockedArm == null &&
         (repCount == 0 ||
             (_lastRepTime != null && time - _lastRepTime! >= .8)) &&
         _startedAt == null &&
@@ -643,12 +698,22 @@ class ExerciseRulesAssessment {
             : _armRestAngles[label]! - bend;
       }
 
-      if (supportContactRatio(other == 'Right') <=
+      final otherWorking =
+          supportContactRatio(other == 'Right') <=
               supportContactRatio(hand == 'Right') + .15 &&
           motion(other) >= 8 &&
           motion(other) > motion(hand) + 6 &&
           _armRestSince[other] != null &&
-          time - _armRestSince[other]! >= ExerciseRule.readyHoldSeconds) {
+          time - _armRestSince[other]! >= ExerciseRule.readyHoldSeconds;
+      if (otherWorking && _lockedArm != null) {
+        // The locked arm stays the working arm. Ask for it and do not arm
+        // or count while the other arm does the work.
+        _armed = false;
+        _readySince = _onsetSince = null;
+        stage = 'POSITIONING';
+        return _state(landmarks, null, _useLockedArmFeedback);
+      }
+      if (otherWorking) {
         hand = other;
         _armed = true;
         _baseline = _armRestAngles[other];
@@ -682,7 +747,21 @@ class ExerciseRulesAssessment {
           crossing(other) < .25 &&
           supportContactRatio(other) <= 1.25 &&
           supportContactRatio(other) + .3 < supportContactRatio(current);
-      if (mistaken) {
+      if (mistaken && _lockedArm != null) {
+        // Never switch a locked arm. Discard any in-flight movement (it is
+        // not counted), keep each arm's measured resting angle, and ask for
+        // the locked arm.
+        _roleSwapSince ??= time;
+        if (time - _roleSwapSince! >= .15) {
+          final rest = Map<String, double>.from(_armRestAngles);
+          final since = Map<String, double>.from(_armRestSince);
+          resetTracking();
+          _armRestAngles.addAll(rest);
+          _armRestSince.addAll(since);
+          _useLockedArmUntil = time + 1.5;
+          return _state(landmarks, null, _useLockedArmFeedback);
+        }
+      } else if (mistaken) {
         _roleSwapSince ??= time;
         if (time - _roleSwapSince! >= .15) {
           final rest = Map<String, double>.from(_armRestAngles);
@@ -1477,7 +1556,7 @@ class ExerciseRulesAssessment {
         : _armed || _startedAt != null
         ? 'correct'
         : 'Waiting',
-    'feedback': feedback,
+    'feedback': _lockedArmPromptActive ? _useLockedArmFeedback : feedback,
     'error_type': _errors.isEmpty ? '' : _errorCode(_errors.first),
     'incorrect_step': _incorrectStep,
     'target_reached': _targetReached,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../utils/app_localizations.dart';
+import '../utils/exercise_utils.dart';
 
 /// Optional metrics never turn missing values into zero or AI confidence.
 class RepMovementStats extends StatelessWidget {
@@ -22,6 +23,10 @@ class RepMovementStats extends StatelessWidget {
     final completion = number('returnCompletion', 'return_completion');
     final speed = number('angularSpeed', 'angular_speed');
     final hand = rep['hand']?.toString();
+    final sideLabel = ExerciseSide.activeLabel(
+      rep['exercise']?.toString(),
+      rep['side']?.toString(),
+    );
     final components = rep['scoreComponents'] ?? rep['score_components'];
     double? component(String key) {
       final value = components is Map ? components[key] : null;
@@ -30,6 +35,7 @@ class RepMovementStats extends StatelessWidget {
 
     final values = <String, String>{
       if (hand != null) 'Arm': tr(hand),
+      if (sideLabel != null) 'Side': tr(sideLabel),
       if (minimum != null && maximum != null)
         'Angle range':
             '${minimum.toStringAsFixed(0)}°–${maximum.toStringAsFixed(0)}°',
